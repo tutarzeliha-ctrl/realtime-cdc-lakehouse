@@ -8,7 +8,7 @@ From `cdc_freshness_check` or `daily_analytics.freshness_gate`.
 
 1. Check whether the consumer process is running. If not, start it: `python .\lakehouse_consumer.py`.
 2. If it is running, read its log:
-   - `Consumer crashed, retrying in 3s: …` repeated → the same message keeps failing (see "Known limitations" in the README: no dead-letter queue). Fix the cause before restarting.
+   - `Consumer crashed, retrying in 3s: …` repeated → a system error (DuckDB file locked or out of space, Kafka unreachable). Message errors no longer stop the consumer; they are dead-lettered (see below). Fix the system cause; the consumer resumes by itself.
    - `Binder Error … not found` → the DuckDB file has an older schema. Follow "Rebuilding the local state" in the README.
 3. Watch the lag go down: the next `cdc_freshness_check` run should succeed.
 4. If `daily_analytics` was blocked, trigger it again in Airflow after the consumer has caught up.
@@ -39,3 +39,21 @@ Open the task log. A failing `accepted_values` test on `order_status` means the 
 ## `Topic 'dbserver1.public.orders' not found`
 
 Debezium has not created the topic yet, or the connector is not registered. Check `curl.exe -s http://localhost:8083/connectors/orders-cdc-connector/status`.
+
+## `N message(s) dead-lettered in the last 15 min …`
+
+From `cdc_freshness_check.no_new_dead_letters`. The consumer skipped a message it could not apply and kept going. The check turns green again 15 minutes after the last dead letter; the rows stay in the table.
+
+1. Stop the consumer for a moment (it holds the DuckDB lock) and look at the new rows:
+   ```powershell
+   @'
+   import duckdb
+   con = duckdb.connect("lakehouse.duckdb", read_only=True)
+   for row in con.execute("SELECT kafka_offset, order_id, error_type, error_message, dead_lettered_at FROM cdc_dead_letters ORDER BY dead_lettered_at DESC LIMIT 10").fetchall():
+       print(row)
+   '@ | python -
+   ```
+   Or, without stopping the consumer, read `dead_letters.parquet` the same way with `read_parquet`.
+2. Read `error_message` and `raw_value`: is the problem in the source data, in Debezium's configuration, or in the consumer's decoding?
+3. Fix the cause. For the affected `order_id`, the state in `orders` is missing or out of date until the change is applied again (for example, by updating the order in PostgreSQL so Debezium sends a new event).
+4. Record what happened. Do not delete the dead-letter row; it is the evidence.

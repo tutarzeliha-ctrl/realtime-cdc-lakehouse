@@ -222,6 +222,44 @@ CI #2 reported the exact assertion: `assert Decimal('-2658.824') == Decimal('-26
 
 Before the first push, both commands were also run in a separate Linux environment with Python 3.12 (32 passed, 1 skipped; dbt PASS=20). With Python 3.13, `pyarrow 15.0.0` could not be installed, so CI is pinned to 3.12.
 
+## 11. Dead-letter handling (v1.4)
+
+Date: 2026-11-28. Clean install folder `C:\cdc-clean-v12`, Windows, Python 3.12, Airflow in Docker.
+
+**Tests.** Before the code was written, the new tests failed for the right reason (`ValueError: Failed to decode precise decimal value='not-base64!'`: the consumer stopped on the bad message). After the change: 42 passed, 1 skipped, locally and in GitHub Actions (CI #5, CI #6). A guard test checks that a system error (simulated `duckdb.IOException`) is not dead-lettered; widening the rule to `except Exception` turned that test red, and the change was reverted.
+
+The existing test `test_transaction_rollback_on_mutation_failure_skips_commit` described the old behaviour (stop on a bad message). It was rewritten as `test_poison_message_is_rolled_back_then_dead_lettered`; the "no commit on failure" guarantee stays covered by the system-error tests.
+
+**Live: bad message between two valid orders.** Order 301 inserted in PostgreSQL, a message with `"amount":"not-base64!"` written directly to the Kafka topic (Debezium does not produce such values), then order 302 inserted. Consumer log:
+
+```text
+15:39:08  Committed Kafka offset ...[0]->5 (last_applied_offset=4)
+15:39:27  [WARNING] Dead-lettered message ... offset=5: ValueError: Failed to decode precise decimal value='not-base64!', scale=3
+15:39:27  Committed Kafka offset ...[0]->6 (last_applied_offset=5)
+15:39:44  Committed Kafka offset ...[0]->7 (last_applied_offset=6)
+```
+
+State after stopping the consumer:
+
+```text
+orders : 301, 302 (no row for 9001)
+dead   : (5, 9001, 'ValueError', '2026-11-28T12:39:27Z', '{"payload":{"op":"c","after":{"order_id":9001,...')
+offsets: 6
+parquet: 301, 302
+```
+
+**Live: replay.** Consumer stopped, group reset to the earliest offset, consumer started: offsets 0–6 were skipped as already applied, including the dead-lettered offset 5. Afterwards: 1 dead-letter row, 4 orders (unchanged).
+
+**Live: Airflow alert.** A second bad message (order 9002) was written. `no_new_dead_letters`:
+
+```text
+15:53  red    "2 message(s) dead-lettered in the last 15 min (2 in total)"
+15:55  red    the 9002 row was still inside the window (log of this run not recorded)
+16:10  green  both rows older than 15 minutes
+```
+
+The consumer and connector checks stayed green throughout.
+
 ## Not verified
 
 - A Parquet export failure in the live system (covered only by a unit test).
@@ -229,4 +267,5 @@ Before the first push, both commands were also run in a separate Linux environme
 - Behaviour after a power loss or a Docker volume reset.
 - Slack delivery of alerts (only the log path has been exercised).
 - The live pipeline and the Airflow DAGs in CI (they need the Docker Compose stack; verified by hand).
+- Re-applying a dead-lettered change (there is no replay tool; the runbook describes a manual path).
 - Daily history across several real days: so far one snapshot run on the live data; the multi-day logic is tested only with simulated data.

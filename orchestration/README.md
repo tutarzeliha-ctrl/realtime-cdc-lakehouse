@@ -21,11 +21,17 @@ The freshness rule only sees changes that reached Kafka. If Debezium stops, noth
 
 This gap was found in the live test: the `connect` container had stopped, an inserted order never reached Kafka, and the freshness check stayed green.
 
+## The dead-letter check
+
+The consumer moves past a message it cannot apply and stores it in `cdc_dead_letters` (see the main README). Without a check, nobody would notice. `no_new_dead_letters` reads `dead_letters.parquet`, which the consumer exports atomically, because Airflow cannot open `lakehouse.duckdb` while the consumer holds its write lock.
+
+The task fails when a message was dead-lettered in the last 15 minutes (`DEAD_LETTER_WINDOW_MINUTES`). With a 5-minute schedule, a new dead letter is reported by up to three runs, and then the check turns green again. Older rows do not keep the alert red: an alert that never clears gets ignored. Failed runs stay in the Airflow history, and each one triggers the alert callback.
+
 ## DAGs
 
 | DAG | Schedule | Tasks |
 |---|---|---|
-| `cdc_freshness_check` | every 5 minutes | `consumer_is_up_to_date`, `debezium_connector_is_running` |
+| `cdc_freshness_check` | every 5 minutes | `consumer_is_up_to_date`, `debezium_connector_is_running`, `no_new_dead_letters` |
 | `daily_analytics` | 06:00 UTC daily | `connector_gate` + `freshness_gate` → `dbt_build` → `reconcile_source_with_snapshot` |
 
 - If either gate fails, `dbt_build` does not run, so no daily history is recorded from stale data.

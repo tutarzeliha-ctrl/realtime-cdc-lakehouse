@@ -19,10 +19,11 @@ Debezium Connect 2.4  ──►  Kafka (cp-kafka 7.6.1, topic dbserver1.public.o
                                 ▼
                      lakehouse_consumer.py (kafka-python-ng, manual commits)
                                 │
-                  ┌─────────────┴─────────────┐
-                  ▼                           ▼
-        lakehouse.duckdb               orders_snapshot.parquet
-   (orders + cdc_offsets tables)     (temp file + os.replace)
+                  ┌─────────────┴─────────────┬──────────────────────┐
+                  ▼                           ▼                      ▼
+        lakehouse.duckdb               orders_snapshot.parquet   dead_letters.parquet
+   (orders, cdc_offsets,             (temp file + os.replace)   (messages that could
+    cdc_dead_letters tables)                                      not be applied)
 ```
 
 ## Processing guarantees
@@ -39,6 +40,17 @@ What this gives:
 - **The local offset** decides whether a message has already been applied. If the process stops after step 1 but before step 3, Kafka redelivers the message and the consumer skips it instead of applying it twice.
 - **On every (re)start**, the Parquet snapshot is rebuilt from DuckDB. This covers the case where step 1 succeeded and step 2 failed: the redelivered message is skipped, and the snapshot catches up at restart.
 - Delivery from Kafka is at-least-once; duplicate application is prevented by the local offset check. DuckDB, Parquet and Kafka are not updated atomically as one unit.
+
+### Messages that cannot be applied (dead letters)
+
+Errors are split into two kinds:
+
+| Kind | Examples | What the consumer does |
+|---|---|---|
+| **Message error** (`ValueError`, including JSON and UTF-8 decode errors) | amount that is not valid base64, unknown `op`, missing fields, invalid JSON | Rolls back any partial write, stores the message in `cdc_dead_letters` (topic, partition, offset, order id if readable, raw value, error type and message, UTC time) and advances the offset **in the same transaction**, then commits Kafka. The next message is processed. |
+| **System error** (anything else) | DuckDB I/O error, locked file, Kafka commit failure | Nothing is committed; the error is raised and the message is retried. These errors are not dead-lettered: the message is fine, and skipping it would lose a valid change and break the order of changes. |
+
+The primary key `(topic, partition_id, kafka_offset)` and `INSERT OR IGNORE` mean a replayed message never creates a second row. The table is exported to `dead_letters.parquet` after each new dead letter and on every start, so Airflow can read it while the consumer holds the DuckDB lock.
 
 ### Change semantics
 
@@ -69,7 +81,7 @@ realtime-cdc-lakehouse/
 ├── .env.example                # Optional Slack webhook for alerts
 ├── docs/VERIFICATION.md        # Live verification record
 ├── docs/METRICS.md             # Business definitions for order status and metrics
-├── docs/RUNBOOK.md             # What to do when an Airflow check fails
+├── docs/RUNBOOK.md             # What to do when an Airflow check fails (including dead letters)
 └── PROJECT_STATUS.md
 ```
 
@@ -86,7 +98,7 @@ The `analytics/` folder contains a dbt project (dbt-duckdb) that reads `orders_s
 
 The `orchestration/` folder adds Airflow (one container, local development setup):
 
-- `cdc_freshness_check` runs every 5 minutes. It fails when the consumer has stopped (unprocessed messages in Kafka and no snapshot published for 10 minutes) or when the Debezium connector is not running. A quiet period without orders does not trigger it.
+- `cdc_freshness_check` runs every 5 minutes. It fails when the consumer has stopped (unprocessed messages in Kafka and no snapshot published for 10 minutes), when the Debezium connector is not running, or when a message was dead-lettered in the last 15 minutes. A quiet period without orders does not trigger it.
 - `daily_analytics` runs once a day: connector and freshness gates → `dbt build` → reconciliation of PostgreSQL with the snapshot. When either gate fails, dbt does not run.
 - Failures are logged and, optionally, sent to Slack. [docs/RUNBOOK.md](docs/RUNBOOK.md) lists what to do for each alert.
 
@@ -191,11 +203,13 @@ This only works while the topic still holds the full history (Kafka's default re
 | `ModuleNotFoundError: No module named 'kafka.vendor.six.moves'` | `kafka-python 2.0.2` is installed, or the terminal is not using the project's virtual environment | Activate `venv`; if the error remains, `pip install -r requirements.txt` (uses `kafka-python-ng`) |
 | Inspection script cannot open `lakehouse.duckdb` | The consumer still holds the file | Stop the consumer first |
 | Consumer connects but receives nothing | Connector not registered or not running | Check the connector status endpoint |
+| `[WARNING] Dead-lettered message … offset=N` | The message at offset N could not be applied | See docs/RUNBOOK.md, "Dead-lettered message" |
 
 ## Known limitations
 
 - **Tested scope:** one machine, one Kafka partition, one consumer instance. Rebalancing with several consumers has not been tested.
-- **Poison messages:** an event that cannot be decoded or applied stops progress. The consumer retries every 3 seconds without a dead-letter queue or skip policy.
+- **Dead letters are not replayed automatically:** a dead-lettered message stays in `cdc_dead_letters` until someone fixes the cause and re-applies the change; there is no replay tool. Until then, the affected order is missing from `orders` (or keeps its earlier state).
+- **Error classification is by exception type:** every `ValueError` is treated as a message error. A system failure that surfaces as `ValueError` would be dead-lettered instead of retried; none was found in DuckDB 0.10, but this is not guaranteed for future library versions.
 - **No schema migration:** `CREATE TABLE IF NOT EXISTS` does not change an existing table. A schema change requires a rebuild.
 - **Fixed decimal scale:** the scale (`3`) is not read from the Debezium message schema.
 - **Snapshot cost:** the full table is rewritten to Parquet after every message, so export time grows with table size.
