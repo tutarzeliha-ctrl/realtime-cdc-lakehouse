@@ -74,7 +74,7 @@ def decode_precise_decimal(value: Any, scale: int = 0) -> Decimal:
 
 
 def init_duckdb(conn: duckdb.DuckDBPyConnection) -> None:
-    """Initialize orders and cdc_offsets tables in DuckDB."""
+    """Initialize orders, cdc_offsets and cdc_dead_letters tables in DuckDB."""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS orders (
@@ -96,6 +96,21 @@ def init_duckdb(conn: duckdb.DuckDBPyConnection) -> None:
             last_applied_offset BIGINT NOT NULL,
             updated_at VARCHAR NOT NULL,
             PRIMARY KEY (topic, partition_id)
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cdc_dead_letters (
+            topic VARCHAR NOT NULL,
+            partition_id INTEGER NOT NULL,
+            kafka_offset BIGINT NOT NULL,
+            order_id BIGINT,
+            raw_value VARCHAR,
+            error_type VARCHAR NOT NULL,
+            error_message VARCHAR NOT NULL,
+            dead_lettered_at VARCHAR NOT NULL,
+            PRIMARY KEY (topic, partition_id, kafka_offset)
         );
         """
     )
@@ -132,6 +147,70 @@ def upsert_last_applied_offset(
             updated_at = excluded.updated_at
         """,
         [topic, partition_id, int(offset), now_iso],
+    )
+
+
+def _raw_value_as_text(raw_value: Any) -> Optional[str]:
+    """Keep the original message for investigation, even if it is not valid UTF-8 or JSON."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, (bytes, bytearray)):
+        return bytes(raw_value).decode("utf-8", errors="replace")
+    if isinstance(raw_value, str):
+        return raw_value
+    try:
+        return json.dumps(raw_value, default=str)
+    except (TypeError, ValueError):
+        return repr(raw_value)
+
+
+def _best_effort_order_id(envelope: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Return the order id if the envelope still contains a usable one; never raise."""
+    if not isinstance(envelope, dict):
+        return None
+    for key in ("after", "before"):
+        row = envelope.get(key)
+        if isinstance(row, dict) and row.get("order_id") is not None:
+            try:
+                return int(row["order_id"])
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def record_dead_letter(
+    conn: duckdb.DuckDBPyConnection,
+    topic: str,
+    partition_id: int,
+    offset: int,
+    raw_value: Any,
+    envelope: Optional[Dict[str, Any]],
+    error: Exception,
+) -> None:
+    """Store a message the consumer cannot apply. Runs inside the caller's transaction.
+
+    INSERT OR IGNORE: the primary key (topic, partition_id, kafka_offset) means a replayed
+    message can never create a second row.
+    """
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO cdc_dead_letters (
+            topic, partition_id, kafka_offset, order_id, raw_value,
+            error_type, error_message, dead_lettered_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            topic,
+            partition_id,
+            int(offset),
+            _best_effort_order_id(envelope),
+            _raw_value_as_text(raw_value),
+            type(error).__name__,
+            str(error),
+            now_iso,
+        ],
     )
 
 
@@ -341,18 +420,44 @@ def process_single_message(
         consumer.commit({TopicPartition(topic, partition_id): OffsetAndMetadata(int(offset) + 1, "")})
         return False
 
-    envelope = _extract_event_envelope(raw_value)
+    # Message errors (ValueError, including JSON and UTF-8 decode errors) come from the
+    # message itself: retrying fails the same way every time, so the message is stored in
+    # cdc_dead_letters and the stream moves on. Any other error (DuckDB I/O, locks, Kafka)
+    # is a system error: it is raised, nothing is committed, and the message is retried.
+    envelope: Optional[Dict[str, Any]] = None
+    poison: Optional[ValueError] = None
+    try:
+        envelope = _extract_event_envelope(raw_value)
+    except ValueError as exc:
+        poison = exc
 
     conn.execute("BEGIN TRANSACTION;")
     try:
-        if envelope is not None:
-            _apply_mutation(conn, envelope)
-        else:
+        if poison is None and envelope is not None:
+            try:
+                _apply_mutation(conn, envelope)
+            except ValueError as exc:
+                poison = exc
+                # Undo any partial write from this message before recording it.
+                conn.execute("ROLLBACK;")
+                conn.execute("BEGIN TRANSACTION;")
+        elif poison is None:
             logger.info(
                 "Received tombstone message at topic=%s partition=%s offset=%s; advancing offset only",
                 topic,
                 partition_id,
                 offset,
+            )
+
+        if poison is not None:
+            record_dead_letter(conn, topic, partition_id, offset, raw_value, envelope, poison)
+            logger.warning(
+                "Dead-lettered message topic=%s partition=%s offset=%s: %s: %s",
+                topic,
+                partition_id,
+                offset,
+                type(poison).__name__,
+                poison,
             )
 
         upsert_last_applied_offset(conn, topic, partition_id, int(offset))

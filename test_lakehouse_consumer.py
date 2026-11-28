@@ -287,7 +287,7 @@ def test_multi_message_poll_commits_exact_partition_and_next_offset(db_conn, tmp
     ]
 
 
-def test_transaction_rollback_on_mutation_failure_skips_commit(db_conn, tmp_path: Path):
+def test_poison_message_is_rolled_back_then_dead_lettered(db_conn, tmp_path: Path):
     parquet_file = tmp_path / "orders_snapshot.parquet"
     mock_consumer = MagicMock()
 
@@ -313,33 +313,40 @@ def test_transaction_rollback_on_mutation_failure_skips_commit(db_conn, tmp_path
     )
     mock_consumer.commit.reset_mock()
 
-    with pytest.raises(ValueError):
-        consumer.process_single_message(
-            conn=db_conn,
-            consumer=mock_consumer,
-            topic="dbserver1.public.orders",
-            partition_id=0,
-            offset=1,
-            raw_value=_wrap_debezium_payload(
-                {
-                    "op": "c",
-                    "after": {
-                        "order_id": 2,
-                        "customer_name": "Broken",
-                        "amount": None,
-                        "status": "CREATED",
-                        "created_at": "2026-11-20T01:31:00Z",
-                    },
-                }
-            ),
-            parquet_path=str(parquet_file),
-        )
+    # v1.4: a message error no longer stops the stream. The partial write is rolled back,
+    # the message is dead-lettered and the offset moves on. System errors still block:
+    # see test_system_error_is_not_dead_lettered and test_offset_upsert_failure_rolls_back_mutation_and_skips_commit.
+    consumer.process_single_message(
+        conn=db_conn,
+        consumer=mock_consumer,
+        topic="dbserver1.public.orders",
+        partition_id=0,
+        offset=1,
+        raw_value=_wrap_debezium_payload(
+            {
+                "op": "c",
+                "after": {
+                    "order_id": 2,
+                    "customer_name": "Broken",
+                    "amount": None,
+                    "status": "CREATED",
+                    "created_at": "2026-11-20T01:31:00Z",
+                },
+            }
+        ),
+        parquet_path=str(parquet_file),
+    )
 
-    mock_consumer.commit.assert_not_called()
     assert db_conn.execute("SELECT order_id FROM orders ORDER BY order_id").fetchall() == [(1,)]
     assert db_conn.execute(
+        "SELECT kafka_offset, order_id, error_type FROM cdc_dead_letters"
+    ).fetchall() == [(1, 2, "ValueError")]
+    assert db_conn.execute(
         "SELECT last_applied_offset FROM cdc_offsets WHERE partition_id = 0"
-    ).fetchall() == [(0,)]
+    ).fetchall() == [(1,)]
+    mock_consumer.commit.assert_called_once_with(
+        {TopicPartition("dbserver1.public.orders", 0): OffsetAndMetadata(2, "")}
+    )
 
 
 def test_parquet_export_failure_skips_kafka_commit(db_conn, monkeypatch, tmp_path: Path):
@@ -522,3 +529,124 @@ def test_restart_refreshes_stale_parquet_after_export_failure(monkeypatch, tmp_p
 )
 def test_precise_decimal_strings_are_always_base64(wire_value, expected):
     assert consumer.decode_precise_decimal(wire_value, scale=3) == expected
+
+
+# --- v1.4: dead-letter handling -------------------------------------------------
+
+TOPIC = "dbserver1.public.orders"
+
+
+def _broken_amount_msg(order_id: int) -> bytes:
+    """A message the consumer can never apply: the amount is not valid base64."""
+    return _wrap_debezium_payload(
+        {
+            "op": "c",
+            "after": {
+                "order_id": order_id,
+                "customer_name": "Broken",
+                "amount": "not-base64!",
+                "status": "CREATED",
+                "created_at": "2026-11-20T03:00:00Z",
+            },
+        }
+    )
+
+
+def test_poison_message_goes_to_dead_letter_and_stream_continues(db_conn, tmp_path: Path):
+    parquet_file = tmp_path / "orders_snapshot.parquet"
+    mock_consumer = MagicMock()
+    messages = [(10, _create_msg(501, "10.000")), (11, _broken_amount_msg(999)), (12, _create_msg(502, "20.000"))]
+
+    for offset, value in messages:
+        consumer.process_single_message(
+            conn=db_conn,
+            consumer=mock_consumer,
+            topic=TOPIC,
+            partition_id=0,
+            offset=offset,
+            raw_value=value,
+            parquet_path=str(parquet_file),
+        )
+
+    # 1. Good orders before and after the bad message are applied; nothing from offset 11.
+    assert db_conn.execute("SELECT order_id FROM orders ORDER BY order_id").fetchall() == [(501,), (502,)]
+
+    # 2. The bad message is kept, not lost: one dead-letter row with its offset, payload and error.
+    rows = db_conn.execute(
+        "SELECT topic, partition_id, kafka_offset, order_id, raw_value, error_type, error_message, dead_lettered_at FROM cdc_dead_letters"
+    ).fetchall()
+    assert len(rows) == 1
+    topic, partition_id, kafka_offset, order_id, raw_value, error_type, error_message, dead_lettered_at = rows[0]
+    assert (topic, partition_id, kafka_offset, order_id) == (TOPIC, 0, 11, 999)
+    assert "not-base64!" in raw_value
+    assert error_type == "ValueError"
+    assert "decimal" in error_message.lower()
+    assert dead_lettered_at.endswith("Z")
+
+    # 3. The stored offset moved past the bad message.
+    assert db_conn.execute(
+        "SELECT last_applied_offset FROM cdc_offsets WHERE partition_id = 0"
+    ).fetchall() == [(12,)]
+
+    # 4. Kafka was committed to the next offset after the last message.
+    last_commit = mock_consumer.commit.call_args_list[-1].args[0]
+    assert last_commit == {TopicPartition(TOPIC, 0): OffsetAndMetadata(13, "")}
+
+
+def test_system_error_is_not_dead_lettered(db_conn, monkeypatch, tmp_path: Path):
+    """A failure outside the message (disk full, locked file) must block and retry, not skip."""
+    parquet_file = tmp_path / "orders_snapshot.parquet"
+    mock_consumer = MagicMock()
+
+    def _disk_full(*args, **kwargs):
+        raise duckdb.IOException("Simulated: no space left on device")
+
+    monkeypatch.setattr(consumer, "_apply_mutation", _disk_full)
+
+    with pytest.raises(duckdb.IOException):
+        consumer.process_single_message(
+            conn=db_conn,
+            consumer=mock_consumer,
+            topic=TOPIC,
+            partition_id=0,
+            offset=20,
+            raw_value=_create_msg(601, "30.000"),
+            parquet_path=str(parquet_file),
+        )
+
+    mock_consumer.commit.assert_not_called()
+    assert db_conn.execute("SELECT COUNT(*) FROM cdc_dead_letters").fetchone() == (0,)
+    assert db_conn.execute("SELECT * FROM cdc_offsets").fetchall() == []
+
+
+def test_replayed_poison_message_is_not_dead_lettered_twice(db_conn, tmp_path: Path):
+    parquet_file = tmp_path / "orders_snapshot.parquet"
+    mock_consumer = MagicMock()
+    for _ in range(2):  # the second pass simulates a replay from an earlier Kafka offset
+        consumer.process_single_message(
+            conn=db_conn,
+            consumer=mock_consumer,
+            topic=TOPIC,
+            partition_id=0,
+            offset=30,
+            raw_value=_broken_amount_msg(700),
+            parquet_path=str(parquet_file),
+        )
+    assert db_conn.execute("SELECT COUNT(*) FROM cdc_dead_letters").fetchone() == (1,)
+
+
+def test_invalid_json_is_dead_lettered_with_raw_text(db_conn, tmp_path: Path):
+    parquet_file = tmp_path / "orders_snapshot.parquet"
+    mock_consumer = MagicMock()
+    consumer.process_single_message(
+        conn=db_conn,
+        consumer=mock_consumer,
+        topic=TOPIC,
+        partition_id=0,
+        offset=40,
+        raw_value=b"{not json",
+        parquet_path=str(parquet_file),
+    )
+    assert db_conn.execute(
+        "SELECT kafka_offset, order_id, raw_value, error_type FROM cdc_dead_letters"
+    ).fetchall() == [(40, None, "{not json", "JSONDecodeError")]
