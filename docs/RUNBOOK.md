@@ -57,3 +57,5 @@ From `cdc_freshness_check.no_new_dead_letters`. The consumer skipped a message i
 2. Read `error_message` and `raw_value`: is the problem in the source data, in Debezium's configuration, or in the consumer's decoding?
 3. Fix the cause. For the affected `order_id`, the state in `orders` is missing or out of date until the change is applied again (for example, by updating the order in PostgreSQL so Debezium sends a new event).
 4. Record what happened. Do not delete the dead-letter row; it is the evidence.
+
+Note on re-running the check: clearing a failed `no_new_dead_letters` task runs it again *now*. If the dead letter has left the 15-minute window, the new attempt is green and the run list shows the run as green. The red attempt and its log are still available under the task's tries. Look there before concluding that the check never fired.

@@ -250,13 +250,17 @@ parquet: 301, 302
 
 **Live: replay.** Consumer stopped, group reset to the earliest offset, consumer started: offsets 0–6 were skipped as already applied, including the dead-lettered offset 5. Afterwards: 1 dead-letter row, 4 orders (unchanged).
 
-**Live: Airflow alert.** A second bad message (order 9002) was written. `no_new_dead_letters`:
+**Live: Airflow alert.** A second bad message (order 9002, offset 7) was written; it was dead-lettered at 15:52:35 (`2026-11-28T12:52:35Z`), so it left the 15-minute window at 16:07:35. `no_new_dead_letters`:
 
 ```text
 15:53  red    "2 message(s) dead-lettered in the last 15 min (2 in total)"
-15:55  red    the 9002 row was still inside the window (log of this run not recorded)
+15:55  red    attempt 1 at 15:55:01: "1 message(s) dead-lettered in the last 15 min (2 in total)"
+16:00  red
+16:05  red    "1 message(s) dead-lettered in the last 15 min (2 in total)"
 16:10  green  both rows older than 15 minutes
 ```
+
+The run list later showed 15:55 as green. The task history explains why: the task had been cleared and re-run by hand twice (retries are off for this DAG). Attempt 2 at 15:56:20 was red with the same message; attempt 3 at 16:14:34 was green ("No new dead letters (2 older in total)"), which is correct for that time. Airflow's run list shows only the latest attempt; earlier attempts and their logs are kept under the task's tries. The first version of this section said "15:55 red" before that log had been read; it was corrected after checking all three attempts.
 
 The consumer and connector checks stayed green throughout.
 
