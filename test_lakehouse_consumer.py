@@ -650,3 +650,24 @@ def test_invalid_json_is_dead_lettered_with_raw_text(db_conn, tmp_path: Path):
     assert db_conn.execute(
         "SELECT kafka_offset, order_id, raw_value, error_type FROM cdc_dead_letters"
     ).fetchall() == [(40, None, "{not json", "JSONDecodeError")]
+
+
+def test_dead_letters_are_exported_to_parquet_next_to_the_snapshot(db_conn, tmp_path: Path):
+    parquet_file = tmp_path / "orders_snapshot.parquet"
+    dead_file = tmp_path / "dead_letters.parquet"
+    mock_consumer = MagicMock()
+
+    consumer.process_single_message(
+        conn=db_conn, consumer=mock_consumer, topic=TOPIC, partition_id=0,
+        offset=50, raw_value=_create_msg(801, "5.000"), parquet_path=str(parquet_file),
+    )
+    assert not dead_file.exists()  # nothing to export until a message is dead-lettered
+
+    consumer.process_single_message(
+        conn=db_conn, consumer=mock_consumer, topic=TOPIC, partition_id=0,
+        offset=51, raw_value=_broken_amount_msg(802), parquet_path=str(parquet_file),
+    )
+    rows = duckdb.sql(
+        f"SELECT kafka_offset, order_id, error_type FROM read_parquet('{dead_file.as_posix()}')"
+    ).fetchall()
+    assert rows == [(51, 802, "ValueError")]

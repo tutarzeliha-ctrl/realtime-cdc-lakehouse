@@ -152,3 +152,39 @@ def test_paused_connector_and_missing_tasks_are_reported():
 
 def test_fetch_connector_status_returns_none_when_connect_is_down():
     assert checks.fetch_connector_status("http://127.0.0.1:9", "orders-cdc-connector", timeout=1) is None
+
+
+# --- dead letters ------------------------------------------------------------
+
+NOW = 1795900000.0  # fixed clock for the tests
+
+
+def _iso(seconds_ago: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - seconds_ago))
+
+
+def test_no_dead_letters_is_green():
+    result = checks.evaluate_dead_letters([], NOW, 15 * 60)
+    assert not result.alert and result.total == 0
+
+
+def test_new_dead_letter_raises_alert():
+    result = checks.evaluate_dead_letters([_iso(4 * 60)], NOW, 15 * 60)
+    assert result.alert and result.recent == 1
+
+
+def test_old_dead_letters_do_not_keep_the_alert_red():
+    result = checks.evaluate_dead_letters([_iso(16 * 60), _iso(3 * 3600)], NOW, 15 * 60)
+    assert not result.alert and result.total == 2 and result.recent == 0
+
+
+def test_missing_dead_letter_file_means_none(tmp_path):
+    assert checks.fetch_dead_letter_times(str(tmp_path / "dead_letters.parquet")) == []
+
+
+def test_dead_letter_times_are_read_from_parquet(tmp_path):
+    path = tmp_path / "dead_letters.parquet"
+    duckdb.sql(
+        f"COPY (SELECT '2026-11-28T12:39:27Z' AS dead_lettered_at) TO '{path.as_posix()}' (FORMAT PARQUET)"
+    )
+    assert checks.fetch_dead_letter_times(str(path)) == ["2026-11-28T12:39:27Z"]

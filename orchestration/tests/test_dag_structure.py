@@ -31,7 +31,7 @@ def test_daily_analytics_runs_dbt_only_after_freshness_gate(dagbag):
 
 def test_freshness_check_watches_consumer_and_connector(dagbag):
     dag = dagbag.dags["cdc_freshness_check"]
-    assert set(dag.task_ids) == {"consumer_is_up_to_date", "debezium_connector_is_running"}
+    assert set(dag.task_ids) == {"consumer_is_up_to_date", "debezium_connector_is_running", "no_new_dead_letters"}
 
 
 def test_freshness_check_runs_every_five_minutes(dagbag):

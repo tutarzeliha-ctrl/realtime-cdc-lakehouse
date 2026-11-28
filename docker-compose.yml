@@ -110,6 +110,8 @@ services:
       CDC_TOPIC: dbserver1.public.orders
       SNAPSHOT_PATH: /opt/project/orders_snapshot.parquet
       FRESHNESS_MAX_AGE_MINUTES: "10"
+      DEAD_LETTER_PATH: /opt/project/dead_letters.parquet
+      DEAD_LETTER_WINDOW_MINUTES: "15"
       PG_HOST: postgres
       PG_DB: app_db
       PG_USER: app_user

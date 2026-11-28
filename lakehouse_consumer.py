@@ -24,6 +24,7 @@ DEFAULT_TOPIC = "dbserver1.public.orders"
 DEFAULT_GROUP_ID = "lakehouse-cdc-consumer-v1"
 DEFAULT_DUCKDB_PATH = "lakehouse.duckdb"
 DEFAULT_PARQUET_PATH = "orders_snapshot.parquet"
+DEFAULT_DEAD_LETTER_FILENAME = "dead_letters.parquet"
 
 
 def decode_precise_decimal(value: Any, scale: int = 0) -> Decimal:
@@ -354,6 +355,45 @@ def _apply_mutation(conn: duckdb.DuckDBPyConnection, envelope: Dict[str, Any]) -
 
 def export_parquet_atomic(conn: duckdb.DuckDBPyConnection, parquet_path: str) -> None:
     """Export orders table to a Parquet file atomically via temporary file and os.replace."""
+    _copy_query_to_parquet_atomic(
+        conn,
+        """
+        SELECT
+            order_id,
+            customer_name,
+            amount,
+            status,
+            created_at,
+            updated_at,
+            is_deleted
+        FROM orders
+        ORDER BY order_id
+        """,
+        parquet_path,
+    )
+
+
+def dead_letter_path_for(parquet_path: str) -> str:
+    """The dead-letter export lives next to the orders snapshot."""
+    return str(Path(parquet_path).with_name(DEFAULT_DEAD_LETTER_FILENAME))
+
+
+def export_dead_letters_atomic(conn: duckdb.DuckDBPyConnection, dead_letter_path: str) -> None:
+    """Export cdc_dead_letters to Parquet so Airflow can read it while the consumer holds the DuckDB lock."""
+    _copy_query_to_parquet_atomic(
+        conn,
+        """
+        SELECT topic, partition_id, kafka_offset, order_id, raw_value,
+               error_type, error_message, dead_lettered_at
+        FROM cdc_dead_letters
+        ORDER BY topic, partition_id, kafka_offset
+        """,
+        dead_letter_path,
+    )
+
+
+def _copy_query_to_parquet_atomic(conn: duckdb.DuckDBPyConnection, query: str, parquet_path: str) -> None:
+    """Write a query result to a temporary Parquet file, then replace the target in one step."""
     target_path = Path(parquet_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -371,20 +411,7 @@ def export_parquet_atomic(conn: duckdb.DuckDBPyConnection, parquet_path: str) ->
     escaped_tmp = str(tmp_path).replace("'", "''")
     try:
         conn.execute(
-            f"""
-            COPY (
-                SELECT
-                    order_id,
-                    customer_name,
-                    amount,
-                    status,
-                    created_at,
-                    updated_at,
-                    is_deleted
-                FROM orders
-                ORDER BY order_id
-            ) TO '{escaped_tmp}' (FORMAT PARQUET);
-            """
+            f"COPY ({query}) TO '{escaped_tmp}' (FORMAT PARQUET);"
         )
         if not tmp_path.exists():
             raise RuntimeError(f"Temporary Parquet file was not created: {tmp_path}")
@@ -406,6 +433,7 @@ def process_single_message(
     offset: int,
     raw_value: Any,
     parquet_path: str = DEFAULT_PARQUET_PATH,
+    dead_letter_path: Optional[str] = None,
 ) -> bool:
     """Process one Kafka message transactionally, export Parquet, and commit Kafka offset."""
     last_applied = get_last_applied_offset(conn, topic, partition_id)
@@ -470,6 +498,10 @@ def process_single_message(
         raise
 
     export_parquet_atomic(conn, parquet_path)
+    if poison is not None:
+        # Before the Kafka commit: if this export fails, the message is redelivered, skipped
+        # by the offset check, and the restart export below brings the file up to date.
+        export_dead_letters_atomic(conn, dead_letter_path or dead_letter_path_for(parquet_path))
 
     tp = TopicPartition(topic, partition_id)
     offsets_to_commit = {tp: OffsetAndMetadata(int(offset) + 1, "")}
@@ -511,6 +543,7 @@ def run_consumer_loop(
     duckdb_path: str = DEFAULT_DUCKDB_PATH,
     parquet_path: str = DEFAULT_PARQUET_PATH,
     bootstrap_servers: Optional[list[str]] = None,
+    dead_letter_path: Optional[str] = None,
     group_id: str = DEFAULT_GROUP_ID,
     topic: str = DEFAULT_TOPIC,
     poll_timeout_ms: int = 1000,
@@ -522,6 +555,8 @@ def run_consumer_loop(
     # run committed to DuckDB but failed to export Parquet, the redelivered message is
     # skipped by the local offset check, so this is where the snapshot catches up.
     export_parquet_atomic(conn, parquet_path)
+    dead_letter_path = dead_letter_path or dead_letter_path_for(parquet_path)
+    export_dead_letters_atomic(conn, dead_letter_path)
     consumer = build_consumer(
         bootstrap_servers=bootstrap_servers,
         group_id=group_id,
@@ -544,6 +579,7 @@ def run_consumer_loop(
                         offset=msg.offset,
                         raw_value=msg.value,
                         parquet_path=parquet_path,
+                        dead_letter_path=dead_letter_path,
                     )
     finally:
         try:
@@ -560,6 +596,7 @@ def main() -> None:
     """Entry point with resilience loop for transient errors."""
     duckdb_path = os.getenv("DUCKDB_PATH", DEFAULT_DUCKDB_PATH)
     parquet_path = os.getenv("PARQUET_PATH", DEFAULT_PARQUET_PATH)
+    dead_letter_path = os.getenv("DEAD_LETTER_PARQUET_PATH") or dead_letter_path_for(parquet_path)
     topic = os.getenv("KAFKA_TOPIC", DEFAULT_TOPIC)
     group_id = os.getenv("KAFKA_GROUP_ID", DEFAULT_GROUP_ID)
     servers_env = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "")
@@ -574,6 +611,7 @@ def main() -> None:
             run_consumer_loop(
                 duckdb_path=duckdb_path,
                 parquet_path=parquet_path,
+                dead_letter_path=dead_letter_path,
                 bootstrap_servers=bootstrap_servers,
                 group_id=group_id,
                 topic=topic,

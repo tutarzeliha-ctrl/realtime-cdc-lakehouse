@@ -7,6 +7,7 @@ live systems and import their client libraries lazily.
 
 from __future__ import annotations
 
+import calendar
 import os
 import time
 from dataclasses import dataclass
@@ -203,3 +204,48 @@ def fetch_snapshot_totals(parquet_path: str) -> Totals:
     finally:
         con.close()
     return Totals(int(row[0]), Decimal(row[1]))
+
+
+# ---------------------------------------------------------------------------
+# Dead letters
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DeadLetterResult:
+    total: int
+    recent: int
+    alert: bool
+    reason: str
+
+
+def evaluate_dead_letters(dead_lettered_at: list[str], now: float, window_seconds: float) -> DeadLetterResult:
+    """Alert only on messages dead-lettered within the window.
+
+    The check runs every 5 minutes with a 15-minute window, so a new dead letter is
+    reported by up to three runs and then the check turns green again. Older rows stay
+    in the table for investigation but do not keep the alert red.
+    """
+    recent = 0
+    for value in dead_lettered_at:
+        ts = calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
+        if now - ts <= window_seconds:
+            recent += 1
+    total = len(dead_lettered_at)
+    if recent:
+        return DeadLetterResult(
+            total, recent, True,
+            f"{recent} message(s) dead-lettered in the last {window_seconds / 60:.0f} min "
+            f"({total} in total). The consumer skipped them; inspect cdc_dead_letters.",
+        )
+    return DeadLetterResult(total, 0, False, f"No new dead letters ({total} older in total).")
+
+
+def fetch_dead_letter_times(path: str) -> list[str]:
+    """dead_lettered_at values from the consumer's Parquet export; empty if none were written yet."""
+    if not os.path.exists(path):
+        return []
+    import duckdb
+
+    escaped = path.replace("'", "''")
+    rows = duckdb.connect().execute(f"SELECT dead_lettered_at FROM read_parquet('{escaped}')").fetchall()
+    return [row[0] for row in rows]

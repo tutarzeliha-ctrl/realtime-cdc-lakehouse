@@ -1,12 +1,14 @@
 """Airflow DAGs that operate the CDC pipeline.
 
-cdc_freshness_check  every 5 minutes: fails when Debezium or the consumer has stopped.
+cdc_freshness_check  every 5 minutes: fails when Debezium or the consumer has stopped,
+                     or when the consumer dead-lettered a message in the last 15 minutes.
 daily_analytics      once a day: connector + freshness gates -> dbt build -> source reconciliation.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta
 
 from airflow.sdk.exceptions import AirflowFailException
@@ -23,6 +25,8 @@ CONSUMER_GROUP = os.environ.get("CDC_CONSUMER_GROUP", "lakehouse-cdc-consumer-v1
 CDC_TOPIC = os.environ.get("CDC_TOPIC", "dbserver1.public.orders")
 SNAPSHOT_PATH = os.environ.get("SNAPSHOT_PATH", "/opt/project/orders_snapshot.parquet")
 MAX_AGE_SECONDS = float(os.environ.get("FRESHNESS_MAX_AGE_MINUTES", "10")) * 60
+DEAD_LETTER_PATH = os.environ.get("DEAD_LETTER_PATH", "/opt/project/dead_letters.parquet")
+DEAD_LETTER_WINDOW_SECONDS = float(os.environ.get("DEAD_LETTER_WINDOW_MINUTES", "15")) * 60
 DBT_PROJECT_DIR = os.environ.get("DBT_PROJECT_DIR", "/opt/project/analytics")
 DBT_BIN = os.environ.get("DBT_BIN", "/opt/dbt_venv/bin/dbt")
 
@@ -54,6 +58,16 @@ def check_connector() -> str:
     return "RUNNING"
 
 
+def check_dead_letters() -> dict:
+    result = checks.evaluate_dead_letters(
+        checks.fetch_dead_letter_times(DEAD_LETTER_PATH), time.time(), DEAD_LETTER_WINDOW_SECONDS
+    )
+    print(result.reason)
+    if result.alert:
+        raise AirflowFailException(result.reason)
+    return {"dead_letters_total": result.total}
+
+
 @dag(
     dag_id="cdc_freshness_check",
     schedule="*/5 * * * *",
@@ -74,8 +88,14 @@ def cdc_freshness_check():
         # Without this check a stopped connector looks healthy: no messages arrive, lag stays 0.
         return check_connector()
 
+    @task
+    def no_new_dead_letters() -> dict:
+        # The consumer keeps going past a bad message; this is how a person finds out.
+        return check_dead_letters()
+
     consumer_is_up_to_date()
     debezium_connector_is_running()
+    no_new_dead_letters()
 
 
 @dag(
