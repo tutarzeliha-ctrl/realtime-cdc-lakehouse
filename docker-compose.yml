@@ -112,6 +112,8 @@ services:
       FRESHNESS_MAX_AGE_MINUTES: "10"
       DEAD_LETTER_PATH: /opt/project/dead_letters.parquet
       DEAD_LETTER_WINDOW_MINUTES: "15"
+      REPLICATION_SLOT_NAME: orders_cdc_slot
+      SLOT_WAL_ALERT_MB: ${SLOT_WAL_ALERT_MB:-1024}   # lower it in .env for a live test
       PG_HOST: postgres
       PG_DB: app_db
       PG_USER: app_user

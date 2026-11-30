@@ -188,3 +188,51 @@ def test_dead_letter_times_are_read_from_parquet(tmp_path):
         f"COPY (SELECT '2026-11-28T12:39:27Z' AS dead_lettered_at) TO '{path.as_posix()}' (FORMAT PARQUET)"
     )
     assert checks.fetch_dead_letter_times(str(path)) == ["2026-11-28T12:39:27Z"]
+
+
+# --- replication slot rule (v1.5) -------------------------------------------
+
+MB = 1024 * 1024
+SLOT = "orders_cdc_slot"
+
+
+def test_missing_slot_alerts():
+    # No slot: Debezium has nowhere to resume from, so changes made meanwhile are lost to CDC.
+    result = checks.evaluate_replication_slot(None, SLOT, max_retained_bytes=1024 * MB)
+    assert result.alert is True
+    assert SLOT in result.reason
+
+
+def test_inactive_slot_with_little_wal_does_not_alert():
+    # Observed live on 2026-11-30: Debezium down, slot inactive, 1840 bytes retained. No disk risk.
+    slot = {"active": False, "retained_bytes": 1840, "wal_status": "reserved"}
+    result = checks.evaluate_replication_slot(slot, SLOT, max_retained_bytes=1024 * MB)
+    assert result.alert is False
+
+
+def test_slot_retaining_more_wal_than_the_limit_alerts():
+    slot = {"active": False, "retained_bytes": 1500 * MB, "wal_status": "extended"}
+    result = checks.evaluate_replication_slot(slot, SLOT, max_retained_bytes=1024 * MB)
+    assert result.alert is True
+    assert "1500.0 MB" in result.reason and "1024 MB" in result.reason
+
+
+def test_slot_exactly_at_the_limit_does_not_alert():
+    slot = {"active": True, "retained_bytes": 1024 * MB, "wal_status": "reserved"}
+    result = checks.evaluate_replication_slot(slot, SLOT, max_retained_bytes=1024 * MB)
+    assert result.alert is False
+
+
+def test_active_slot_over_the_limit_still_alerts():
+    # Connected is not the same as keeping up: a slow or stuck Debezium also fills the disk.
+    slot = {"active": True, "retained_bytes": 2048 * MB, "wal_status": "extended"}
+    result = checks.evaluate_replication_slot(slot, SLOT, max_retained_bytes=1024 * MB)
+    assert result.alert is True
+
+
+def test_lost_slot_alerts():
+    # PostgreSQL removed WAL the slot still needed; Debezium cannot resume without a new snapshot.
+    slot = {"active": False, "retained_bytes": None, "wal_status": "lost"}
+    result = checks.evaluate_replication_slot(slot, SLOT, max_retained_bytes=1024 * MB)
+    assert result.alert is True
+    assert "lost" in result.reason

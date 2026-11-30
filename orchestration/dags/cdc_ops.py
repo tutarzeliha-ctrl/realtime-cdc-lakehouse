@@ -1,7 +1,8 @@
 """Airflow DAGs that operate the CDC pipeline.
 
 cdc_freshness_check  every 5 minutes: fails when Debezium or the consumer has stopped,
-                     or when the consumer dead-lettered a message in the last 15 minutes.
+                     when the consumer dead-lettered a message in the last 15 minutes,
+                     or when the replication slot retains more WAL than the limit.
 daily_analytics      once a day: connector + freshness gates -> dbt build -> source reconciliation.
 """
 
@@ -27,6 +28,8 @@ SNAPSHOT_PATH = os.environ.get("SNAPSHOT_PATH", "/opt/project/orders_snapshot.pa
 MAX_AGE_SECONDS = float(os.environ.get("FRESHNESS_MAX_AGE_MINUTES", "10")) * 60
 DEAD_LETTER_PATH = os.environ.get("DEAD_LETTER_PATH", "/opt/project/dead_letters.parquet")
 DEAD_LETTER_WINDOW_SECONDS = float(os.environ.get("DEAD_LETTER_WINDOW_MINUTES", "15")) * 60
+SLOT_NAME = os.environ.get("REPLICATION_SLOT_NAME", "orders_cdc_slot")
+SLOT_MAX_RETAINED_BYTES = int(float(os.environ.get("SLOT_WAL_ALERT_MB", "1024")) * 1024 * 1024)
 DBT_PROJECT_DIR = os.environ.get("DBT_PROJECT_DIR", "/opt/project/analytics")
 DBT_BIN = os.environ.get("DBT_BIN", "/opt/dbt_venv/bin/dbt")
 
@@ -68,6 +71,16 @@ def check_dead_letters() -> dict:
     return {"dead_letters_total": result.total}
 
 
+def check_replication_slot() -> dict:
+    result = checks.evaluate_replication_slot(
+        checks.fetch_replication_slot(**PG, slot_name=SLOT_NAME), SLOT_NAME, SLOT_MAX_RETAINED_BYTES
+    )
+    print(result.reason)
+    if result.alert:
+        raise AirflowFailException(result.reason)
+    return {"active": result.active, "retained_bytes": result.retained_bytes}
+
+
 @dag(
     dag_id="cdc_freshness_check",
     schedule="*/5 * * * *",
@@ -93,9 +106,15 @@ def cdc_freshness_check():
         # The consumer keeps going past a bad message; this is how a person finds out.
         return check_dead_letters()
 
+    @task
+    def replication_slot_wal_is_bounded() -> dict:
+        # PostgreSQL keeps all WAL the slot has not confirmed; this protects the source disk.
+        return check_replication_slot()
+
     consumer_is_up_to_date()
     debezium_connector_is_running()
     no_new_dead_letters()
+    replication_slot_wal_is_bounded()
 
 
 @dag(

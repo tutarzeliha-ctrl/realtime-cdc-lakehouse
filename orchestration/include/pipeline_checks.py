@@ -249,3 +249,71 @@ def fetch_dead_letter_times(path: str) -> list[str]:
     escaped = path.replace("'", "''")
     rows = duckdb.connect().execute(f"SELECT dead_lettered_at FROM read_parquet('{escaped}')").fetchall()
     return [row[0] for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# Replication slot (v1.5)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SlotResult:
+    found: bool
+    active: Optional[bool]
+    retained_bytes: Optional[int]
+    alert: bool
+    reason: str
+
+
+def evaluate_replication_slot(slot: Optional[dict], slot_name: str, max_retained_bytes: int) -> SlotResult:
+    """Decide whether the Debezium replication slot puts the source database at risk.
+
+    PostgreSQL keeps every WAL segment the slot has not confirmed. If Debezium stops or
+    falls behind while orders keep arriving, that WAL grows until the disk is full.
+    The rule is based on bytes, not on how long the slot has been inactive: an inactive
+    slot on a quiet database retains almost nothing, and a busy database can produce
+    gigabytes in minutes. A stopped connector is reported by the connector check.
+    """
+    if slot is None:
+        return SlotResult(False, None, None, True,
+                          f"Replication slot {slot_name!r} does not exist. Debezium cannot resume from "
+                          "where it stopped; changes made since then are not captured.")
+
+    active = slot.get("active")
+    retained = slot.get("retained_bytes")
+    state = "active" if active else "inactive"
+
+    if slot.get("wal_status") == "lost" or retained is None:
+        return SlotResult(True, active, retained, True,
+                          f"Replication slot {slot_name!r} has lost WAL it still needed (wal_status="
+                          f"{slot.get('wal_status')!r}). Debezium cannot resume without a new snapshot.")
+
+    retained_mb = retained / (1024 * 1024)
+    limit_mb = max_retained_bytes / (1024 * 1024)
+    if retained > max_retained_bytes:
+        return SlotResult(True, active, retained, True,
+                          f"Replication slot {slot_name!r} ({state}) retains {retained_mb:.1f} MB of WAL "
+                          f"(limit {limit_mb:.0f} MB). Debezium is not confirming changes; the source "
+                          "database disk keeps growing.")
+
+    return SlotResult(True, active, retained, False,
+                      f"Replication slot {slot_name!r} ({state}) retains {retained_mb:.1f} MB of WAL "
+                      f"(limit {limit_mb:.0f} MB).")
+
+
+def fetch_replication_slot(host: str, port: int, dbname: str, user: str, password: str,
+                           slot_name: str) -> Optional[dict]:
+    """Read one slot from pg_replication_slots; None if it does not exist."""
+    import psycopg
+
+    query = """
+        SELECT active,
+               pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint AS retained_bytes,
+               wal_status
+        FROM pg_replication_slots
+        WHERE slot_name = %s
+    """
+    with psycopg.connect(host=host, port=port, dbname=dbname, user=user, password=password) as conn:
+        row = conn.execute(query, (slot_name,)).fetchone()
+    if row is None:
+        return None
+    return {"active": row[0], "retained_bytes": row[1], "wal_status": row[2]}
