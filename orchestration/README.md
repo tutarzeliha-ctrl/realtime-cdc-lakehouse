@@ -77,5 +77,5 @@ The check logic runs without Airflow. The DAG structure tests are skipped when A
 
 - `airflow standalone` with SQLite is a local development setup, not a production deployment.
 - Tested with one partition and one consumer.
-- No Debezium heartbeat is configured. On a quiet `orders` table, WAL written to other tables is not released automatically; the slot check reports it but does not fix it (docs/VERIFICATION.md, section 12).
+- The slot check reports retained WAL; it does not release it. Since v1.6, the Debezium heartbeat does that (docs/VERIFICATION.md, section 13).
 - dbt runs in the container with its own target folder and without partial parsing, because the `analytics/` folder is shared with dbt runs on Windows (see docs/VERIFICATION.md, section 8).

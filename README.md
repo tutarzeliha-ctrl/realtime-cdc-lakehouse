@@ -70,10 +70,11 @@ The scale is fixed at `3`, matching `NUMERIC(12, 3)` in `init.sql`.
 ```text
 realtime-cdc-lakehouse/
 ├── docker-compose.yml          # Zookeeper, Kafka, PostgreSQL 16, Debezium Connect 2.4, Airflow
-├── init.sql                    # Source table, REPLICA IDENTITY FULL, one seed row
-├── postgres-connector.json     # Debezium PostgreSQL connector configuration
+├── init.sql                    # Source table, REPLICA IDENTITY FULL, one seed row, heartbeat table
+├── postgres-connector.json     # Debezium PostgreSQL connector configuration (with a 60 s heartbeat)
 ├── lakehouse_consumer.py       # Consumer, decimal decoder, DuckDB state, Parquet export
 ├── test_lakehouse_consumer.py  # Unit and failure-scenario tests (pytest)
+├── test_connector_config.py    # Guards for the heartbeat settings
 ├── check_kafka.py              # Debug helper: prints the first 10 topic messages
 ├── requirements.txt
 ├── analytics/                  # dbt project on top of the Parquet snapshot (see analytics/README.md)
@@ -138,6 +139,20 @@ curl.exe -s http://localhost:8083/connectors/orders-cdc-connector/status
 ```
 
 The status response should show `"state":"RUNNING"` for the connector and its task. Right after registering, the task list can be empty (`"tasks":[]`) for a few seconds; run the status command again.
+
+### Heartbeat
+
+The connector writes one row to `public.debezium_heartbeat` every 60 seconds (`heartbeat.interval.ms`, `heartbeat.action.query`). Debezium captures that table next to `orders`, so it always has a recent change to confirm, and PostgreSQL can release the WAL it keeps for the replication slot even when no orders arrive. Heartbeat changes go to their own topic; the consumer reads only `dbserver1.public.orders`.
+
+**Upgrading an existing installation (before v1.6):** `init.sql` runs only on an empty database volume, so create the table once, then update the running connector:
+
+```powershell
+docker compose exec -T postgres psql -U app_user -d app_db -c "CREATE TABLE IF NOT EXISTS public.debezium_heartbeat (id INT PRIMARY KEY, beat_at TIMESTAMPTZ NOT NULL);"
+$cfg = (Get-Content postgres-connector.json -Raw | ConvertFrom-Json).config | ConvertTo-Json
+Invoke-RestMethod -Method Put -Uri http://localhost:8083/connectors/orders-cdc-connector/config -ContentType "application/json" -Body $cfg
+```
+
+Create the table first: otherwise the heartbeat query fails. After a minute or two, `SELECT * FROM public.debezium_heartbeat;` shows one row whose `beat_at` moves forward every minute.
 
 The database password in `docker-compose.yml` and `postgres-connector.json` is a local-only development value. Do not reuse it elsewhere.
 
@@ -214,7 +229,7 @@ This only works while the topic still holds the full history. Kafka's default re
 - **No schema migration:** `CREATE TABLE IF NOT EXISTS` does not change an existing table. A schema change requires a rebuild.
 - **Fixed decimal scale:** the scale (`3`) is not read from the Debezium message schema.
 - **Snapshot cost:** the full table is rewritten to Parquet after every message, so export time grows with table size.
-- **No Debezium heartbeat:** WAL written to tables Debezium does not capture is released only after a later change on `orders` (in the live test, one cycle after Debezium confirmed). On a quiet `orders` table, retained WAL keeps growing; the slot check alerts once it passes the limit, but nothing releases it automatically. Configuring Debezium heartbeats is planned for the next release and not tested yet.
+- **WAL release takes a few minutes:** with the 60-second heartbeat, PostgreSQL released 16 MB of retained WAL 4–6 minutes after Debezium reconnected (docs/VERIFICATION.md, section 13). Tested once, on one database with one slot; a database with heavy write traffic was not tested.
 - **Durability:** `os.replace` swaps the file atomically, but the file is not fsynced; a power loss is not covered.
 - **Timestamps:** `updated_at` stores Debezium's event `ts_ms` (connector processing time, epoch milliseconds as text), not the source commit time.
 - **OneDrive:** the project was run inside a OneDrive-synced folder. Sync locking was not observed but has not been tested deliberately.

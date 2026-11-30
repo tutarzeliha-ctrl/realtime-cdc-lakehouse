@@ -310,6 +310,43 @@ Afterwards the limit was restored (`printenv` returned `1024`). Test orders 501,
 
 Not verified: why `restart_lsn` was at `0/198C650` (it may be the start of the 100,000-row transaction; not measured); the missing-slot and lost-WAL cases live; the behaviour with heartbeats.
 
+## 13. Debezium heartbeat (v1.6)
+
+Date: 2026-11-30, after section 12. Same folder and stack. Times are Türkiye time (UTC+3) unless marked UTC.
+
+**Tests.** Five new tests in `test_connector_config.py` check that the heartbeat runs every 60 seconds, that `public.debezium_heartbeat` is captured next to `public.orders`, that the heartbeat query writes to that table, that `init.sql` creates it, and that the consumer still reads only the orders topic. Four failed before the change (the fifth guards existing behaviour); after it: 53 passed, 1 skipped, in a separate Linux environment and on Windows. Changing the interval to 300000 turned the interval test red; the change was reverted.
+
+**Upgrade of the running installation.** The publication covers all tables (`puballtables = t`), so the new table needed no publication change. Table created by hand (`CREATE TABLE`), connector configuration updated with `PUT /connectors/orders-cdc-connector/config`. The first read right after the update returned 0 rows; then:
+
+```text
+beat_at  20:20:40 UTC
+beat_at  20:23:40 UTC      (same second each minute: 60-second interval)
+```
+
+**Live: the v1.5 test again, without manual steps.** `SLOT_WAL_ALERT_MB=5`, Connect stopped, 100,000 rows written to `wal_load_test`.
+
+```text
+23:27:32  replication_slot_wal_is_bounded and debezium_connector_is_running failed
+23:28     active f, restart_lsn 0/2950F50, retained 16,161,616 bytes
+23:28     docker compose start connect   (nothing else done after this)
+```
+
+| UTC | `active` | `restart_lsn` | `confirmed_flush_lsn` | retained bytes |
+|---|---|---|---|---|
+| 20:30:12 | t | 0/2951048 | 0/2951048 | 16,297,296 |
+| 20:32:11 | t | 0/2951140 | **0/38DBD60** | 16,297,664 |
+| 20:34:16 | t | **0/38DBE58** | 0/38DC000 | **1,176** |
+
+```text
+23:34:51  all four tasks of cdc_freshness_check: success
+```
+
+Same pattern as section 12: Debezium confirmed past the backlog first (by 20:32), and PostgreSQL moved `restart_lsn` one cycle later (by 20:34). This time no `CHECKPOINT` and no test order were needed. My estimate before the test was 2–3 minutes; the measured time from starting Connect to released WAL was 4–6 minutes, because Connect's start-up time comes on top of the heartbeat interval.
+
+Afterwards: `wal_load_test` dropped, `SLOT_WAL_ALERT_MB` removed from `.env`, Airflow recreated.
+
+Not verified: a database with continuous heavy writes to other tables; a heartbeat failure (for example, the table missing) in the live system; the exact time each heartbeat was confirmed.
+
 ## Not verified
 
 - A Parquet export failure in the live system (covered only by a unit test).
@@ -318,5 +355,5 @@ Not verified: why `restart_lsn` was at `0/198C650` (it may be the start of the 1
 - Slack delivery of alerts (only the log path has been exercised).
 - The live pipeline and the Airflow DAGs in CI (they need the Docker Compose stack; verified by hand).
 - Re-applying a dead-lettered change (there is no replay tool; the runbook describes a manual path).
-- Replication slot: a missing slot or lost WAL in the live system (unit tests only); WAL release with Debezium heartbeats (not configured).
+- Replication slot: a missing slot or lost WAL in the live system (unit tests only); WAL release under continuous heavy writes to other tables (heartbeat tested on a quiet database only).
 - Daily history across several real days: so far one snapshot run on the live data; the multi-day logic is tested only with simulated data.

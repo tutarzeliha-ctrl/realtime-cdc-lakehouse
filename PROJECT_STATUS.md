@@ -8,6 +8,7 @@
 - **v1.3** — Continuous integration: GitHub Actions runs `pytest` and `dbt build` on sample data for every push and pull request.
 - **v1.4** — Dead-letter handling: a message the consumer cannot apply is stored with its offset and error, the stream continues, and Airflow alerts on new dead letters.
 - **v1.5** — Replication slot monitoring: Airflow alerts when PostgreSQL keeps more WAL for the Debezium slot than a byte limit, or when the slot is missing or has lost WAL.
+- **v1.6** — Debezium heartbeat: every 60 seconds the connector writes to a captured heartbeat table, so PostgreSQL releases WAL even when no orders arrive.
 
 ## Current state
 
@@ -43,6 +44,10 @@ Replication slot monitoring (live on Windows):
 - Connect stopped and 100,000 rows written to a scratch table → slot inactive, 15.6 MB retained → red (limit lowered to 5 MB for the test); the connector check was red at the same time.
 - Connect started: slot active, but WAL not released until later changes on `orders`; `restart_lsn` moved one cycle behind Debezium's confirmations, then the check turned green (2,736 bytes).
 
+Heartbeat (live on Windows):
+- The heartbeat row is updated every 60 seconds (20:20:40 and 20:23:40 UTC).
+- Same test as v1.5 (Connect stopped, 100,000 rows to a scratch table, 15.4 MB retained, red), then Connect started and nothing else done: Debezium confirmed past the backlog within 4 minutes, PostgreSQL released the WAL within 6 minutes (1,176 bytes), and all four checks turned green.
+
 ## Decisions
 
 - Active files: `lakehouse_consumer.py`, `postgres-connector.json`; older consumer and connector files removed.
@@ -61,19 +66,22 @@ Replication slot monitoring (live on Windows):
 - The dead-letter alert covers the last 15 minutes only, so it clears by itself and does not become background noise.
 - The slot alert uses retained bytes, not inactive time: it measures the disk risk directly, and an inactive slot on a quiet database keeps almost nothing.
 - Retained WAL is measured from `restart_lsn` (what PostgreSQL must keep), not from `confirmed_flush_lsn` (what Debezium confirmed); the live test showed the two can differ by the whole backlog.
-- Debezium heartbeats were left out of v1.5: the release adds the alert and documents the cause; the fix goes into the next release with its own live test.
+- Debezium heartbeats were left out of v1.5: the release adds the alert and documents the cause; the fix went into v1.6 with its own live test.
+- Heartbeat interval 60 seconds: one small update per minute adds little WAL, and WAL is still released within minutes. The heartbeat writes to a captured table, because Debezium confirms a position only after it processes a change on one.
 
 ## Known limitations
 
-See "Known limitations" in README.md and analytics/README.md. The main ones: one partition and one consumer; dead letters are not replayed automatically; no Debezium heartbeat, so WAL can keep growing on a quiet `orders` table; daily history starts with the first snapshot run and depends on how often dbt runs.
+See "Known limitations" in README.md and analytics/README.md. The main ones: one partition and one consumer; dead letters are not replayed automatically; WAL is released a few minutes after Debezium reconnects, not at once; daily history starts with the first snapshot run and depends on how often dbt runs.
 
 ## Roadmap
 
 - **v1.3 CI:** done. Both jobs green on push; a deliberately broken test turned CI red (CI #2) and the revert turned it green (CI #3). See docs/VERIFICATION.md, section 10.
 - **v1.4 Dead letters:** done. Tests first, then live: bad message dead-lettered, stream continued, replay safe, Airflow alert red → green. See docs/VERIFICATION.md, section 11.
 - **v1.5 Replication slot:** done. Tests first, then live: green → red at 15.6 MB → root cause found (WAL released one cycle after confirmation) → green. See docs/VERIFICATION.md, section 12.
-- **v1.6:** Debezium heartbeat, so WAL is released without manual changes on `orders`.
+- **v1.6 Heartbeat:** done. Tests first, then live: heartbeat every 60 s; the v1.5 test repeated with no manual steps turned green on its own. See docs/VERIFICATION.md, section 13.
+
+The 1.x series is complete.
 
 ## Next step
 
-v1.6: configure Debezium heartbeats and repeat the v1.5 live test without manual `CHECKPOINT` or test orders.
+Use the project for interview preparation: a two-minute walkthrough, an architecture diagram, and the release history as STAR stories. New pipeline features only when a test finds a new gap.
