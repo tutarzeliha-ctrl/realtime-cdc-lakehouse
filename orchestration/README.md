@@ -27,11 +27,23 @@ The consumer moves past a message it cannot apply and stores it in `cdc_dead_let
 
 The task fails when a message was dead-lettered in the last 15 minutes (`DEAD_LETTER_WINDOW_MINUTES`). With a 5-minute schedule, a new dead letter is reported by up to three runs, and then the check turns green again. Older rows do not keep the alert red: an alert that never clears gets ignored. Failed runs stay in the Airflow history, and each one triggers the alert callback.
 
+## The replication slot check
+
+Debezium reads PostgreSQL's WAL through a replication slot. PostgreSQL keeps every WAL segment the slot still needs, so if Debezium stops or falls behind while orders keep arriving, the WAL grows until the source database's disk is full.
+
+`replication_slot_wal_is_bounded` reads `pg_replication_slots` and fails when:
+
+- the slot (`REPLICATION_SLOT_NAME`, default `orders_cdc_slot`) does not exist,
+- the slot has lost WAL it still needed (`wal_status = 'lost'`), or
+- the slot keeps more WAL than `SLOT_WAL_ALERT_MB` (default 1024), measured from `restart_lsn`, the oldest WAL PostgreSQL must keep.
+
+The limit is in **bytes, not time**. In the live test, an inactive slot on a quiet database kept only 1840 bytes, so a time-based rule would have raised a false alarm; a busy database can write gigabytes in minutes, so a time-based rule could also come too late. A stopped connector is already reported by the connector check.
+
 ## DAGs
 
 | DAG | Schedule | Tasks |
 |---|---|---|
-| `cdc_freshness_check` | every 5 minutes | `consumer_is_up_to_date`, `debezium_connector_is_running`, `no_new_dead_letters` |
+| `cdc_freshness_check` | every 5 minutes | `consumer_is_up_to_date`, `debezium_connector_is_running`, `no_new_dead_letters`, `replication_slot_wal_is_bounded` |
 | `daily_analytics` | 06:00 UTC daily | `connector_gate` + `freshness_gate` → `dbt_build` → `reconcile_source_with_snapshot` |
 
 - If either gate fails, `dbt_build` does not run, so no daily history is recorded from stale data.
@@ -65,5 +77,5 @@ The check logic runs without Airflow. The DAG structure tests are skipped when A
 
 - `airflow standalone` with SQLite is a local development setup, not a production deployment.
 - Tested with one partition and one consumer.
-- The connector check sees whether Debezium is running, not whether PostgreSQL's replication slot is falling behind. Slot lag is not monitored.
+- No Debezium heartbeat is configured. On a quiet `orders` table, WAL written to other tables is not released automatically; the slot check reports it but does not fix it (docs/VERIFICATION.md, section 12).
 - dbt runs in the container with its own target folder and without partial parsing, because the `analytics/` folder is shared with dbt runs on Windows (see docs/VERIFICATION.md, section 8).

@@ -264,6 +264,52 @@ The run list later showed 15:55 as green. The task history explains why: the tas
 
 The consumer and connector checks stayed green throughout.
 
+## 12. Replication slot monitoring (v1.5)
+
+Date: 2026-11-30. Clean install folder `C:\cdc-clean-v12`, Windows, Airflow in Docker. Times are Türkiye time (UTC+3).
+
+**Tests.** Six new tests describe the rule (missing slot, inactive slot with little WAL, over the limit, exactly at the limit, active but over the limit, lost WAL). They failed before the code existed and pass now: 48 passed, 1 skipped, in a separate Linux environment and on Windows. Changing `>` to `>=` turned the boundary test red; the change was reverted.
+
+**Before the code: a stopped Debezium on an idle database.** After a reboot, Kafka exited with `NodeExistsException` (its old ZooKeeper registration was still there) and started on a second `docker compose up -d`. While Connect was down, the slot was `active = f` with 1840 bytes retained: inactive, but no disk risk. This is why the rule uses bytes, not inactive time.
+
+**Live: green.** The new task ran against the real database (DAG version v3):
+
+```text
+21:05:02  Replication slot 'orders_cdc_slot' (active) retains 0.0 MB of WAL (limit 1024 MB).
+          Returned value: {'active': True, 'retained_bytes': 736}
+```
+
+**Live: red.** The limit was lowered to 5 MB for the test (`SLOT_WAL_ALERT_MB=5` in `.env`; `printenv` in the container returned `5`). Connect was stopped, and 100,000 rows were written to a scratch table, `wal_load_test`. The connector captures only `public.orders`, so nothing reached Kafka or the consumer.
+
+```text
+22:26:26  replication_slot_wal_is_bounded   failed
+          Replication slot 'orders_cdc_slot' (inactive) retains 15.6 MB of WAL (limit 5 MB).
+          debezium_connector_is_running     failed
+          consumer_is_up_to_date, no_new_dead_letters   success
+```
+
+Between two psql readings the slot grew from 15 MB to 16 MB with no new writes from us. `pg_stat_user_tables` showed autovacuum and autoanalyze on `wal_load_test` at 22:26:23. PostgreSQL writes WAL for its own maintenance; how much of the change came from autovacuum and how much from `pg_size_pretty` rounding was not measured.
+
+**Live: starting Connect was not enough.** After `docker compose start connect`, the slot was `active = t` but still kept 16 MB, and the 22:32 and 22:38 runs stayed red (connector check green).
+
+| Time | Action | `retained` | not confirmed by Debezium |
+|---|---|---|---|
+| about 22:35 | order 501 inserted; consumer committed offset 9 at 22:35:26 | 16 MB | 127 kB (at 22:39) |
+| 22:44 | no open transactions apart from the query itself | 16 MB | — |
+| about 22:45 | `CHECKPOINT`, order 502 | 16 MB | 1488 bytes (at 22:47) |
+| 22:49 | raw values | 16,312,512 bytes | `restart_lsn 0/198C650`, `confirmed_flush_lsn 0/291A940` |
+| about 22:50 | `CHECKPOINT`, order 503 | **2,736 bytes** (at 22:52) | `restart_lsn 0/291A978`, `confirmed_flush_lsn 0/291AED8` |
+
+```text
+22:52:39  all four tasks of cdc_freshness_check: success
+```
+
+Reading: Debezium confirmed each change on `orders` quickly, but PostgreSQL moved `restart_lsn` (the oldest WAL it must keep) only later: the new `restart_lsn` (`0/291A978`) is right after the position Debezium had confirmed one round earlier (`0/291A940`). The traffic had gone to a table Debezium does not capture, so without new changes on `orders` there was nothing to confirm and the WAL stayed on disk. This matches the case described in Debezium's PostgreSQL documentation ("WAL disk space consumption"), where heartbeats are the suggested fix. Heartbeats are not configured in v1.5.
+
+Afterwards the limit was restored (`printenv` returned `1024`). Test orders 501, 502 and 503 remain in `orders`.
+
+Not verified: why `restart_lsn` was at `0/198C650` (it may be the start of the 100,000-row transaction; not measured); the missing-slot and lost-WAL cases live; the behaviour with heartbeats.
+
 ## Not verified
 
 - A Parquet export failure in the live system (covered only by a unit test).
@@ -272,4 +318,5 @@ The consumer and connector checks stayed green throughout.
 - Slack delivery of alerts (only the log path has been exercised).
 - The live pipeline and the Airflow DAGs in CI (they need the Docker Compose stack; verified by hand).
 - Re-applying a dead-lettered change (there is no replay tool; the runbook describes a manual path).
+- Replication slot: a missing slot or lost WAL in the live system (unit tests only); WAL release with Debezium heartbeats (not configured).
 - Daily history across several real days: so far one snapshot run on the live data; the multi-day logic is tested only with simulated data.

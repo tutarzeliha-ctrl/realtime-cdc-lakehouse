@@ -40,5 +40,6 @@ All counts describe the **current state** of each order. Example: an order creat
 
 - The source keeps only the latest state of each order. History is recorded by `dbt snapshot` from its first run onward; earlier states cannot be rebuilt.
 - A new version starts at the time of the change event (Debezium `ts_ms`), not at the time `dbt snapshot` ran.
-- If an order changes more than once between two runs, only the last change is recorded. Example: CREATED → PAID → DELETED between two runs is recorded as CREATED → DELETED.
+- If an order changes more than once between two runs, only the last change is recorded. Example: CREATED → PAID → DELETED between two runs is recorded as CREATED → DELETED. This follows from the snapshot's timestamp strategy; it has not been tested separately.
 - An order appears in the daily table from the day of its first recorded version.
+- The multi-day logic has been tested with simulated data only (three simulated days); on the live data there has been one snapshot run so far (docs/VERIFICATION.md, section 7).

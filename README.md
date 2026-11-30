@@ -98,9 +98,9 @@ The `analytics/` folder contains a dbt project (dbt-duckdb) that reads `orders_s
 
 The `orchestration/` folder adds Airflow (one container, local development setup):
 
-- `cdc_freshness_check` runs every 5 minutes. It fails when the consumer has stopped (unprocessed messages in Kafka and no snapshot published for 10 minutes), when the Debezium connector is not running, or when a message was dead-lettered in the last 15 minutes. A quiet period without orders does not trigger it.
+- `cdc_freshness_check` runs every 5 minutes. It fails when the consumer has stopped (unprocessed messages in Kafka and no snapshot published for 10 minutes), when the Debezium connector is not running, when a message was dead-lettered in the last 15 minutes, or when PostgreSQL's replication slot keeps more WAL than a limit (default 1024 MB). A quiet period without orders does not trigger it.
 - `daily_analytics` runs once a day: connector and freshness gates → `dbt build` → reconciliation of PostgreSQL with the snapshot. When either gate fails, dbt does not run.
-- Failures are logged and, optionally, sent to Slack. [docs/RUNBOOK.md](docs/RUNBOOK.md) lists what to do for each alert.
+- Failures are logged. Sending them to Slack is implemented (optional webhook in `.env`) but has not been tested against a real webhook. [docs/RUNBOOK.md](docs/RUNBOOK.md) lists what to do for each alert.
 
 Setup and design: [orchestration/README.md](orchestration/README.md).
 
@@ -193,7 +193,7 @@ docker compose exec -T kafka kafka-consumer-groups --bootstrap-server 127.0.0.1:
 python .\lakehouse_consumer.py
 ```
 
-This only works while the topic still holds the full history (Kafka's default retention is 7 days).
+This only works while the topic still holds the full history. Kafka's default retention is 7 days; this project does not change it, and a rebuild after that period has not been tested.
 
 ## Troubleshooting
 
@@ -204,6 +204,7 @@ This only works while the topic still holds the full history (Kafka's default re
 | Inspection script cannot open `lakehouse.duckdb` | The consumer still holds the file | Stop the consumer first |
 | Consumer connects but receives nothing | Connector not registered or not running | Check the connector status endpoint |
 | `[WARNING] Dead-lettered message … offset=N` | The message at offset N could not be applied | See docs/RUNBOOK.md, "Dead-lettered message" |
+| `replication_slot_wal_is_bounded` red while Connect is running | The slot is active but PostgreSQL has not released the WAL yet | See docs/RUNBOOK.md, "Replication slot … retains N MB of WAL" |
 
 ## Known limitations
 
@@ -213,6 +214,7 @@ This only works while the topic still holds the full history (Kafka's default re
 - **No schema migration:** `CREATE TABLE IF NOT EXISTS` does not change an existing table. A schema change requires a rebuild.
 - **Fixed decimal scale:** the scale (`3`) is not read from the Debezium message schema.
 - **Snapshot cost:** the full table is rewritten to Parquet after every message, so export time grows with table size.
+- **No Debezium heartbeat:** WAL written to tables Debezium does not capture is released only after a later change on `orders` (in the live test, one cycle after Debezium confirmed). On a quiet `orders` table, retained WAL keeps growing; the slot check alerts once it passes the limit, but nothing releases it automatically. Configuring Debezium heartbeats is planned for the next release and not tested yet.
 - **Durability:** `os.replace` swaps the file atomically, but the file is not fsynced; a power loss is not covered.
 - **Timestamps:** `updated_at` stores Debezium's event `ts_ms` (connector processing time, epoch milliseconds as text), not the source commit time.
 - **OneDrive:** the project was run inside a OneDrive-synced folder. Sync locking was not observed but has not been tested deliberately.
