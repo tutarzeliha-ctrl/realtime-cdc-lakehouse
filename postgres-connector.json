@@ -9,11 +9,13 @@
     "database.password": "change_me_local_password",
     "database.dbname": "app_db",
     "topic.prefix": "dbserver1",
-    "table.include.list": "public.orders",
+    "table.include.list": "public.orders,public.debezium_heartbeat",
     "plugin.name": "pgoutput",
     "slot.name": "orders_cdc_slot",
     "publication.name": "orders_cdc_pub",
     "decimal.handling.mode": "precise",
-    "tombstones.on.delete": "false"
+    "tombstones.on.delete": "false",
+    "heartbeat.interval.ms": "60000",
+    "heartbeat.action.query": "INSERT INTO public.debezium_heartbeat (id, beat_at) VALUES (1, now()) ON CONFLICT (id) DO UPDATE SET beat_at = EXCLUDED.beat_at"
   }
 }
