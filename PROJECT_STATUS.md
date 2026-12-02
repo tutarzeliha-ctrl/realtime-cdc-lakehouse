@@ -82,6 +82,13 @@ See "Known limitations" in README.md and analytics/README.md. The main ones: one
 
 The 1.x series is complete.
 
+### Mapping to the original plan
+
+- Project 1 (CDC lakehouse) → v1.0
+- Project 2 (dbt order analytics) → v1.1
+- Project 3 (operations & observability) → v1.2–v1.6: Airflow, freshness and connector checks, CI, dead letters, slot alerts, heartbeat, runbook.
+  Not covered: a separate backfill mechanism; Slack alerts are optional and untested.
+
 ## Next step
 
 Use the project for interview preparation: a two-minute walkthrough, an architecture diagram, and the release history as STAR stories. New pipeline features only when a test finds a new gap.
