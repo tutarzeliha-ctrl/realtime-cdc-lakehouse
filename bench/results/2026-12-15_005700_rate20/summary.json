@@ -1,0 +1,32 @@
+{
+  "kind": "rate",
+  "run": "2026-12-15_005700_rate20",
+  "target_rows_per_s": 20.0,
+  "achieved_rows_per_s": 19.81,
+  "order_ids": [
+    9028002,
+    9028601
+  ],
+  "from_offset": 28002,
+  "machine": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.0",
+    "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+  },
+  "messages": 600,
+  "e2e_latency_ms": {
+    "count": 600,
+    "p50": 821,
+    "p95": 978,
+    "p99": 1046,
+    "max": 1139
+  },
+  "negative_latencies": 0,
+  "processing_ms": {
+    "count": 600,
+    "p50": 33.172,
+    "p95": 40.256,
+    "p99": 46.563,
+    "max": 62.343
+  }
+}

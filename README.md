@@ -118,6 +118,12 @@ Baseline (v2.0.1, one message at a time, Windows laptop): **45 messages per seco
 transaction; at 28,000 rows the Parquet export takes 56%, because every message rewrites
 the whole table (about 1 ms more per 1,000 rows).
 
+Micro-batching (v2.0.2, off by default): one DuckDB transaction, one export and one Kafka
+commit per batch. On 28,602 messages, throughput rose from 24.6 to 160.6 msg/s with batches
+of 100 and to 211.0 msg/s with batches of 500. At 20 rows per second, a 1-second batch window
+added about 1 s to the median end-to-end latency. A message error in a batch falls back to one
+message at a time, so the bad one is dead-lettered and the others are applied.
+
 ## Continuous integration
 
 Every push to `main` and every pull request runs two jobs on GitHub Actions (Ubuntu, Python 3.12):

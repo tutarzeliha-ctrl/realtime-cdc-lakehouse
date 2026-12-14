@@ -1,0 +1,197 @@
+{
+  "kind": "drain",
+  "run": "2026-12-15_010750_drain_b500",
+  "expected_messages": 28602,
+  "batch_size": 500,
+  "batch_wait_ms": 1000,
+  "wall_clock_s_including_startup": 142.2,
+  "machine": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.0",
+    "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+  },
+  "messages": 28602,
+  "duration_s": 135.548,
+  "throughput_msg_per_s": 211.0,
+  "db_ms": {
+    "count": 28602,
+    "p50": 4.666,
+    "p95": 4.977,
+    "p99": 5.153,
+    "max": 5.167
+  },
+  "export_ms": {
+    "count": 28602,
+    "p50": 0.054,
+    "p95": 0.212,
+    "p99": 0.234,
+    "max": 0.254
+  },
+  "commit_ms": {
+    "count": 28602,
+    "p50": 0.007,
+    "p95": 0.021,
+    "p99": 0.029,
+    "max": 0.033
+  },
+  "total_ms": {
+    "count": 28602,
+    "p50": 4.767,
+    "p95": 5.117,
+    "p99": 5.293,
+    "max": 5.401
+  },
+  "share_of_time": {
+    "db": 0.983,
+    "export": 0.015,
+    "commit": 0.002
+  },
+  "export_ms_by_table_size": [
+    {
+      "rows_from": 1,
+      "rows_to": 1000,
+      "export_ms_p50": 0.015
+    },
+    {
+      "rows_from": 1001,
+      "rows_to": 2000,
+      "export_ms_p50": 0.017
+    },
+    {
+      "rows_from": 2001,
+      "rows_to": 3000,
+      "export_ms_p50": 0.027
+    },
+    {
+      "rows_from": 3001,
+      "rows_to": 4000,
+      "export_ms_p50": 0.019
+    },
+    {
+      "rows_from": 4001,
+      "rows_to": 5000,
+      "export_ms_p50": 0.024
+    },
+    {
+      "rows_from": 5001,
+      "rows_to": 6000,
+      "export_ms_p50": 0.025
+    },
+    {
+      "rows_from": 6001,
+      "rows_to": 7000,
+      "export_ms_p50": 0.033
+    },
+    {
+      "rows_from": 7001,
+      "rows_to": 8000,
+      "export_ms_p50": 0.024
+    },
+    {
+      "rows_from": 8001,
+      "rows_to": 9000,
+      "export_ms_p50": 0.046
+    },
+    {
+      "rows_from": 9001,
+      "rows_to": 10000,
+      "export_ms_p50": 0.037
+    },
+    {
+      "rows_from": 10001,
+      "rows_to": 11000,
+      "export_ms_p50": 0.042
+    },
+    {
+      "rows_from": 11001,
+      "rows_to": 12000,
+      "export_ms_p50": 0.036
+    },
+    {
+      "rows_from": 12001,
+      "rows_to": 13000,
+      "export_ms_p50": 0.042
+    },
+    {
+      "rows_from": 13001,
+      "rows_to": 14000,
+      "export_ms_p50": 0.046
+    },
+    {
+      "rows_from": 14001,
+      "rows_to": 15000,
+      "export_ms_p50": 0.049
+    },
+    {
+      "rows_from": 15001,
+      "rows_to": 16000,
+      "export_ms_p50": 0.052
+    },
+    {
+      "rows_from": 16001,
+      "rows_to": 17000,
+      "export_ms_p50": 0.053
+    },
+    {
+      "rows_from": 17001,
+      "rows_to": 18000,
+      "export_ms_p50": 0.057
+    },
+    {
+      "rows_from": 18001,
+      "rows_to": 19000,
+      "export_ms_p50": 0.054
+    },
+    {
+      "rows_from": 19001,
+      "rows_to": 20000,
+      "export_ms_p50": 0.061
+    },
+    {
+      "rows_from": 20001,
+      "rows_to": 21000,
+      "export_ms_p50": 0.07
+    },
+    {
+      "rows_from": 21001,
+      "rows_to": 22000,
+      "export_ms_p50": 0.055
+    },
+    {
+      "rows_from": 22001,
+      "rows_to": 23000,
+      "export_ms_p50": 0.064
+    },
+    {
+      "rows_from": 23001,
+      "rows_to": 24000,
+      "export_ms_p50": 0.069
+    },
+    {
+      "rows_from": 24001,
+      "rows_to": 25000,
+      "export_ms_p50": 0.059
+    },
+    {
+      "rows_from": 25001,
+      "rows_to": 26000,
+      "export_ms_p50": 0.076
+    },
+    {
+      "rows_from": 26001,
+      "rows_to": 27000,
+      "export_ms_p50": 0.072
+    },
+    {
+      "rows_from": 27001,
+      "rows_to": 28000,
+      "export_ms_p50": 0.081
+    },
+    {
+      "rows_from": 28001,
+      "rows_to": 28602,
+      "export_ms_p50": 0.159
+    }
+  ],
+  "batches": 87
+}

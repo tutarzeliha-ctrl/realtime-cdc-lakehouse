@@ -25,10 +25,16 @@ def main() -> None:
     parser.add_argument("--rows", type=int, required=True)
     parser.add_argument("--per-second", type=float, required=True)
     parser.add_argument("--timeout-s", type=float, default=1800)
+    parser.add_argument("--batch-size", type=int, default=1,
+                        help="messages per DuckDB transaction; 1 = one at a time (baseline)")
+    parser.add_argument("--batch-wait-ms", type=int, default=1000,
+                        help="a batch also closes when its oldest message has waited this long")
     args = parser.parse_args()
 
-    run_dir = new_run_dir(f"rate{args.per_second:g}")
-    proc = start_consumer(run_dir, auto_offset_reset="latest")
+    suffix = "" if args.batch_size == 1 else f"_b{args.batch_size}"
+    run_dir = new_run_dir(f"rate{args.per_second:g}{suffix}")
+    proc = start_consumer(run_dir, auto_offset_reset="latest",
+                          batch_max_messages=args.batch_size, batch_max_wait_ms=args.batch_wait_ms)
     try:
         warmups = 0
         while count_metric_rows(run_dir) == 0:
@@ -60,6 +66,8 @@ def main() -> None:
         "kind": "rate",
         "run": run_dir.name,
         "target_rows_per_s": args.per_second,
+        "batch_size": args.batch_size,
+        "batch_wait_ms": args.batch_wait_ms,
         "achieved_rows_per_s": round(achieved, 2),
         "order_ids": [first, last],
         "from_offset": from_offset,

@@ -64,9 +64,11 @@ def new_run_dir(kind: str) -> Path:
     return run_dir
 
 
-def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest") -> subprocess.Popen:
+def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest",
+                   batch_max_messages: int = 1, batch_max_wait_ms: int = 1000) -> subprocess.Popen:
     """The normal consumer, pointed at the bench topic with its own group, DuckDB file and
-    Parquet file, so the real lakehouse state is never touched."""
+    Parquet file, so the real lakehouse state is never touched. batch_max_messages 1 =
+    one message at a time (the v2.0.1 baseline)."""
     env = {
         **os.environ,
         "KAFKA_TOPIC": BENCH_TOPIC,
@@ -75,6 +77,8 @@ def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest") -> subpro
         "DUCKDB_PATH": str(run_dir / "bench.duckdb"),
         "PARQUET_PATH": str(run_dir / "bench_snapshot.parquet"),
         "BENCH_METRICS_PATH": str(run_dir / "metrics.csv"),
+        "BATCH_MAX_MESSAGES": str(batch_max_messages),
+        "BATCH_MAX_WAIT_MS": str(batch_max_wait_ms),
     }
     log = open(run_dir / "consumer.log", "w", encoding="utf-8")
     return subprocess.Popen([sys.executable, str(ROOT / "lakehouse_consumer.py")],
