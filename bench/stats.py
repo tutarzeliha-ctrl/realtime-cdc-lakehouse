@@ -123,3 +123,33 @@ def summarize_latency(rows: list[dict], from_offset: int = 0) -> dict:
         "processing_ms": _stats(r["total_ms"] for r in picked),
         "batches": count_batches(picked),
     }
+
+
+def max_batch_ms(rows: list[dict]) -> Optional[float]:
+    """Longest single DuckDB transaction + export + Kafka commit in the run. Batch rows
+    carry the batch time divided by the batch size, so it is multiplied back."""
+    if not rows:
+        return None
+    return max(r["total_ms"] * (r.get("batch_size") or 1) for r in rows)
+
+
+def summarize_overload(samples: list[dict], load_ended_s: float) -> dict:
+    """samples: one dict per second with t_s, lag, rss_mb. Lag that grows while the load
+    runs and falls to 0 after it is backpressure held in Kafka; a flat RSS shows that it
+    was not held in the consumer's memory."""
+    if not samples:
+        return {"samples": 0}
+    lags = [x["lag"] for x in samples]
+    rss = [x["rss_mb"] for x in samples if x.get("rss_mb") is not None]
+    peak = max(samples, key=lambda x: x["lag"])
+    drained_at = next((x["t_s"] for x in samples if x["t_s"] >= load_ended_s and x["lag"] == 0), None)
+    return {
+        "samples": len(samples),
+        "max_lag": max(lags),
+        "max_lag_at_s": peak["t_s"],
+        "load_ended_at_s": round(load_ended_s, 1),
+        "lag_zero_at_s": drained_at,
+        "drain_after_load_s": None if drained_at is None else round(drained_at - load_ended_s, 1),
+        "rss_mb_min": round(min(rss), 1) if rss else None,
+        "rss_mb_max": round(max(rss), 1) if rss else None,
+    }

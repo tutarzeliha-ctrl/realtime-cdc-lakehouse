@@ -33,6 +33,24 @@ DEFAULT_AUTO_OFFSET_RESET = "earliest"
 # of v2.0.4 have run against it.
 DEFAULT_BATCH_MAX_MESSAGES = 1
 DEFAULT_BATCH_MAX_WAIT_MS = 1000
+# Kafka removes a consumer from its group when it does not poll for this long, and gives
+# its partitions to another member; the batch in progress is then delivered again. Set
+# explicitly (it is kafka-python's default) so the limit is visible and checked (v2.0.3).
+MAX_POLL_INTERVAL_MS = 300_000
+SLOW_WORK_WARNING_SHARE = 0.5
+
+
+def warn_if_slow(elapsed_s: float, what: str, max_poll_interval_ms: int = MAX_POLL_INTERVAL_MS) -> bool:
+    """Log a warning when the work between two polls used more than half of the poll
+    interval, well before Kafka would drop the consumer from the group."""
+    limit_s = max_poll_interval_ms / 1000
+    if elapsed_s > limit_s * SLOW_WORK_WARNING_SHARE:
+        logger.warning(
+            "%s took %.1f s between polls; Kafka drops the consumer at %.0f s (max.poll.interval.ms)",
+            what, elapsed_s, limit_s,
+        )
+        return True
+    return False
 
 BENCH_METRICS_COLUMNS = [
     "offset",
@@ -756,6 +774,7 @@ def build_consumer(
         group_id=group_id,
         enable_auto_commit=False,
         auto_offset_reset=auto_offset_reset,
+        max_poll_interval_ms=MAX_POLL_INTERVAL_MS,
         value_deserializer=lambda v: v,
         api_version=(2, 6, 0),
     )
@@ -813,6 +832,7 @@ def run_consumer_loop(
             if not records:
                 continue
 
+            work_started = time.monotonic()
             for tp, messages in records.items():
                 for msg in messages:
                     process_single_message(
@@ -827,6 +847,7 @@ def run_consumer_loop(
                         kafka_timestamp_ms=getattr(msg, "timestamp", None),
                         recorder=recorder,
                     )
+            warn_if_slow(time.monotonic() - work_started, "Processing one poll")
     finally:
         if recorder is not None:
             recorder.close()
@@ -867,6 +888,7 @@ def _run_batched(
                 for m in messages
             )
 
+        work_started = time.monotonic()
         for tp, buf in buffers.items():
             while buf and should_flush(len(buf), time.monotonic() - buf[0].received_at,
                                        max_messages, max_wait_s):
@@ -874,6 +896,7 @@ def _run_batched(
                 process_batch(conn, consumer, tp.topic, tp.partition, batch,
                               parquet_path=parquet_path, dead_letter_path=dead_letter_path,
                               recorder=recorder)
+        warn_if_slow(time.monotonic() - work_started, "Flushing batches")
 
 
 def main() -> None:
