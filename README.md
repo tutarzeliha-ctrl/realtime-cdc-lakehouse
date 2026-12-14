@@ -75,6 +75,8 @@ realtime-cdc-lakehouse/
 ├── lakehouse_consumer.py       # Consumer, decimal decoder, DuckDB state, Parquet export
 ├── test_lakehouse_consumer.py  # Unit and failure-scenario tests (pytest)
 ├── test_connector_config.py    # Guards for the heartbeat settings
+├── test_bench.py               # Benchmark hook, summaries, bench table (v2.0)
+├── bench/                      # Load generator, drain and steady-rate tests, results (v2.0)
 ├── check_kafka.py              # Debug helper: prints the first 10 topic messages
 ├── requirements.txt
 ├── analytics/                  # dbt project on top of the Parquet snapshot (see analytics/README.md)
@@ -104,6 +106,17 @@ The `orchestration/` folder adds Airflow (one container, local development setup
 - Failures are logged. Sending them to Slack is implemented (optional webhook in `.env`) but has not been tested against a real webhook. [docs/RUNBOOK.md](docs/RUNBOOK.md) lists what to do for each alert.
 
 Setup and design: [orchestration/README.md](orchestration/README.md).
+
+## Performance and recovery (v2.0)
+
+The v2.0 series measures the consumer under load, then changes it. Load goes into a
+separate table, `public.bench_orders`, with its own topic, so the real `orders` pipeline
+is never touched. Method, commands and every result: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+Baseline (v2.0.1, one message at a time, Windows laptop): **45 messages per second** at
+1,000 rows (median of 3 runs). At 1,000 rows most of the time goes to the DuckDB
+transaction; at 28,000 rows the Parquet export takes 56%, because every message rewrites
+the whole table (about 1 ms more per 1,000 rows).
 
 ## Continuous integration
 

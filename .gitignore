@@ -22,3 +22,6 @@ analytics/logs/
 analytics/venv/
 analytics/.user.yml
 !analytics/sample_data/*.parquet
+
+# Benchmarks: keep metrics.csv and summary.json, not the run's state files or logs
+bench/results/**/consumer.log

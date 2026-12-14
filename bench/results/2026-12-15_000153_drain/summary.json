@@ -1,0 +1,54 @@
+{
+  "kind": "drain",
+  "run": "2026-12-15_000153_drain",
+  "expected_messages": 1000,
+  "wall_clock_s_including_startup": 23.4,
+  "machine": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.0",
+    "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+  },
+  "messages": 1000,
+  "duration_s": 19.034,
+  "throughput_msg_per_s": 52.49,
+  "db_ms": {
+    "count": 1000,
+    "p50": 10.348,
+    "p95": 13.008,
+    "p99": 19.509,
+    "max": 51.069
+  },
+  "export_ms": {
+    "count": 1000,
+    "p50": 4.405,
+    "p95": 5.923,
+    "p99": 8.117,
+    "max": 34.474
+  },
+  "commit_ms": {
+    "count": 1000,
+    "p50": 3.286,
+    "p95": 4.654,
+    "p99": 5.512,
+    "max": 55.86
+  },
+  "total_ms": {
+    "count": 1000,
+    "p50": 18.105,
+    "p95": 22.488,
+    "p99": 33.735,
+    "max": 82.268
+  },
+  "share_of_time": {
+    "db": 0.573,
+    "export": 0.244,
+    "commit": 0.183
+  },
+  "export_ms_by_table_size": [
+    {
+      "rows_from": 1,
+      "rows_to": 1000,
+      "export_ms_p50": 4.405
+    }
+  ]
+}
