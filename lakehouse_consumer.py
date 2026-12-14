@@ -6,6 +6,7 @@ import os
 import tempfile
 import time
 from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -27,6 +28,11 @@ DEFAULT_DUCKDB_PATH = "lakehouse.duckdb"
 DEFAULT_PARQUET_PATH = "orders_snapshot.parquet"
 DEFAULT_DEAD_LETTER_FILENAME = "dead_letters.parquet"
 DEFAULT_AUTO_OFFSET_RESET = "earliest"
+# Micro-batching (v2.0.2). 1 message = one transaction, one export and one Kafka commit
+# per message, as before v2.0.2. Batching stays off by default until the recovery tests
+# of v2.0.4 have run against it.
+DEFAULT_BATCH_MAX_MESSAGES = 1
+DEFAULT_BATCH_MAX_WAIT_MS = 1000
 
 BENCH_METRICS_COLUMNS = [
     "offset",
@@ -38,6 +44,7 @@ BENCH_METRICS_COLUMNS = [
     "export_ms",
     "commit_ms",
     "total_ms",
+    "batch_size",
 ]
 
 
@@ -70,6 +77,7 @@ class BenchRecorder:
         db_s: float,
         export_s: float,
         commit_s: float,
+        batch_size: int = 1,
     ) -> None:
         self.messages_applied += 1
         self._writer.writerow(
@@ -83,8 +91,18 @@ class BenchRecorder:
                 round(export_s * 1000, 3),
                 round(commit_s * 1000, 3),
                 round((db_s + export_s + commit_s) * 1000, 3),
+                int(batch_size),
             ]
         )
+
+    def record_batch(self, items: list, db_s: float, export_s: float, commit_s: float) -> None:
+        """One row per message of a batch. Each step's time is the batch's time divided by
+        the batch size, so the rows still add up to the real total and per-message figures
+        stay comparable with the one-at-a-time baseline."""
+        n = len(items)
+        for offset, source_ts_ms, kafka_ts_ms in items:
+            self.record(offset, source_ts_ms, kafka_ts_ms,
+                        db_s / n, export_s / n, commit_s / n, batch_size=n)
 
     def close(self) -> None:
         self._file.close()
@@ -609,6 +627,122 @@ def process_single_message(
     return True
 
 
+@dataclass
+class BufferedMessage:
+    """A Kafka message held in the batch buffer."""
+    offset: int
+    value: Any
+    timestamp_ms: Optional[int] = None
+    received_at: float = 0.0          # time.monotonic() when polled
+
+
+def should_flush(buffered: int, oldest_age_s: float, max_messages: int, max_wait_s: float) -> bool:
+    """A batch closes when it is full or when its oldest message has waited long enough,
+    whichever comes first. The time rule keeps a quiet stream from waiting forever."""
+    if buffered == 0:
+        return False
+    return buffered >= max_messages or oldest_age_s >= max_wait_s
+
+
+def process_batch(
+    conn: duckdb.DuckDBPyConnection,
+    consumer: Any,
+    topic: str,
+    partition_id: int,
+    messages: list,
+    parquet_path: str = DEFAULT_PARQUET_PATH,
+    dead_letter_path: Optional[str] = None,
+    recorder: Optional[BenchRecorder] = None,
+) -> int:
+    """Apply consecutive messages of one partition in ONE DuckDB transaction, then export
+    the snapshot once and commit the Kafka offset once (v2.0.2).
+
+    The order of the three steps and the guarantees are the same as for one message:
+    the changes and the last applied offset are committed together, the snapshot is
+    exported before Kafka is told, and a redelivered message is skipped by the offset check.
+
+    A message error (ValueError) anywhere in the batch rolls the whole batch back, and the
+    same messages are then processed one at a time by process_single_message, which
+    dead-letters the bad one and applies the others. A system error is raised with nothing
+    committed, as before. Returns how many messages were applied.
+    """
+    if not messages:
+        return 0
+    started = time.perf_counter()
+    tp = TopicPartition(topic, partition_id)
+    last_applied = get_last_applied_offset(conn, topic, partition_id)
+    pending = [m for m in messages if last_applied is None or int(m.offset) > last_applied]
+    if not pending:
+        logger.info("Skipping already applied batch topic=%s partition=%s up to offset=%s",
+                    topic, partition_id, messages[-1].offset)
+        consumer.commit({tp: OffsetAndMetadata(int(messages[-1].offset) + 1, "")})
+        return 0
+
+    try:
+        envelopes = [_extract_event_envelope(m.value) for m in pending]
+    except ValueError:
+        envelopes = None
+
+    if envelopes is not None:
+        conn.execute("BEGIN TRANSACTION;")
+        try:
+            for envelope in envelopes:
+                if envelope is not None:      # tombstone: offset only
+                    _apply_mutation(conn, envelope)
+            upsert_last_applied_offset(conn, topic, partition_id, int(pending[-1].offset))
+            conn.execute("COMMIT;")
+        except ValueError:
+            conn.execute("ROLLBACK;")
+            envelopes = None
+        except Exception:
+            try:
+                conn.execute("ROLLBACK;")
+            except Exception:
+                pass
+            raise
+
+    if envelopes is None:
+        logger.warning(
+            "Message error in batch topic=%s partition=%s offsets %s-%s; "
+            "processing the batch one message at a time",
+            topic, partition_id, pending[0].offset, pending[-1].offset,
+        )
+        applied = 0
+        for m in pending:
+            applied += int(process_single_message(
+                conn=conn, consumer=consumer, topic=topic, partition_id=partition_id,
+                offset=m.offset, raw_value=m.value, parquet_path=parquet_path,
+                dead_letter_path=dead_letter_path, kafka_timestamp_ms=m.timestamp_ms,
+                recorder=recorder,
+            ))
+        return applied
+    db_done = time.perf_counter()
+
+    export_parquet_atomic(conn, parquet_path)
+    export_done = time.perf_counter()
+
+    try:
+        consumer.commit({tp: OffsetAndMetadata(int(pending[-1].offset) + 1, "")})
+    except KafkaError as exc:
+        raise RuntimeError(
+            f"Failed to commit Kafka offset {topic}[{partition_id}]={int(pending[-1].offset)+1}: {exc}"
+        ) from exc
+    commit_done = time.perf_counter()
+
+    if recorder is not None:
+        recorder.record_batch(
+            [(m.offset, _source_ts_ms(e), m.timestamp_ms) for m, e in zip(pending, envelopes)],
+            db_s=db_done - started,
+            export_s=export_done - db_done,
+            commit_s=commit_done - export_done,
+        )
+    logger.info(
+        "Committed batch of %s messages %s[%s]->%s and refreshed Parquet snapshot.",
+        len(pending), topic, partition_id, int(pending[-1].offset) + 1,
+    )
+    return len(pending)
+
+
 def build_consumer(
     bootstrap_servers: Optional[list[str]] = None,
     group_id: str = DEFAULT_GROUP_ID,
@@ -639,6 +773,8 @@ def run_consumer_loop(
     poll_timeout_ms: int = 1000,
     auto_offset_reset: str = DEFAULT_AUTO_OFFSET_RESET,
     metrics_path: Optional[str] = None,
+    batch_max_messages: int = DEFAULT_BATCH_MAX_MESSAGES,
+    batch_max_wait_ms: int = DEFAULT_BATCH_MAX_WAIT_MS,
 ) -> None:
     """Run the CDC consumer loop with DuckDB persistence and atomic Parquet exports."""
     conn = duckdb.connect(duckdb_path)
@@ -656,6 +792,20 @@ def run_consumer_loop(
         auto_offset_reset=auto_offset_reset,
     )
     recorder = BenchRecorder(metrics_path) if metrics_path else None
+
+    if batch_max_messages > 1:
+        try:
+            _run_batched(consumer, conn, parquet_path, dead_letter_path, recorder,
+                         batch_max_messages, batch_max_wait_ms / 1000, poll_timeout_ms)
+        finally:
+            if recorder is not None:
+                recorder.close()
+            for closer in (consumer.close, conn.close):
+                try:
+                    closer()
+                except Exception:
+                    pass
+        return
 
     try:
         while True:
@@ -690,6 +840,42 @@ def run_consumer_loop(
             pass
 
 
+def _run_batched(
+    consumer: Any,
+    conn: duckdb.DuckDBPyConnection,
+    parquet_path: str,
+    dead_letter_path: str,
+    recorder: Optional[BenchRecorder],
+    max_messages: int,
+    max_wait_s: float,
+    poll_timeout_ms: int,
+) -> None:
+    """Buffer messages per partition and flush a partition when should_flush says so.
+
+    The buffer is flushed before the next poll, so it holds at most max_messages plus one
+    poll's records (max_poll_records, 500 by default). Polls are short enough for the time
+    rule to be checked even when no messages arrive.
+    """
+    buffers: Dict[Any, list] = {}
+    poll_ms = max(10, min(poll_timeout_ms, int(max_wait_s * 1000)))
+    while True:
+        records = consumer.poll(timeout_ms=poll_ms)
+        now = time.monotonic()
+        for tp, messages in records.items():
+            buffers.setdefault(tp, []).extend(
+                BufferedMessage(m.offset, m.value, getattr(m, "timestamp", None), now)
+                for m in messages
+            )
+
+        for tp, buf in buffers.items():
+            while buf and should_flush(len(buf), time.monotonic() - buf[0].received_at,
+                                       max_messages, max_wait_s):
+                batch, buf[:] = buf[:max_messages], buf[max_messages:]
+                process_batch(conn, consumer, tp.topic, tp.partition, batch,
+                              parquet_path=parquet_path, dead_letter_path=dead_letter_path,
+                              recorder=recorder)
+
+
 def main() -> None:
     """Entry point with resilience loop for transient errors."""
     duckdb_path = os.getenv("DUCKDB_PATH", DEFAULT_DUCKDB_PATH)
@@ -700,6 +886,8 @@ def main() -> None:
     # Benchmarks only (v2.0.1); both unset in normal runs.
     auto_offset_reset = os.getenv("KAFKA_AUTO_OFFSET_RESET", DEFAULT_AUTO_OFFSET_RESET)
     metrics_path = os.getenv("BENCH_METRICS_PATH") or None
+    batch_max_messages = int(os.getenv("BATCH_MAX_MESSAGES", DEFAULT_BATCH_MAX_MESSAGES))
+    batch_max_wait_ms = int(os.getenv("BATCH_MAX_WAIT_MS", DEFAULT_BATCH_MAX_WAIT_MS))
     servers_env = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "")
     bootstrap_servers = (
         [s.strip() for s in servers_env.split(",") if s.strip()]
@@ -718,6 +906,8 @@ def main() -> None:
                 topic=topic,
                 auto_offset_reset=auto_offset_reset,
                 metrics_path=metrics_path,
+                batch_max_messages=batch_max_messages,
+                batch_max_wait_ms=batch_max_wait_ms,
             )
         except KeyboardInterrupt:
             logger.info("Consumer interrupted by user; shutting down cleanly.")

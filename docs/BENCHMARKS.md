@@ -71,6 +71,10 @@ the new table needs no publication change.
 python -m bench.load_generator burst --rows 1000      # fill the bench topic
 python -m bench.run_drain                             # drain test
 python -m bench.run_rate --rows 600 --per-second 20   # steady-rate test
+
+# v2.0.2: the same tests with micro-batching
+python -m bench.run_drain --batch-size 100 --batch-wait-ms 1000
+python -m bench.run_rate --rows 600 --per-second 20 --batch-size 100 --batch-wait-ms 1000
 ```
 
 Each run writes `bench/results/<time>_<kind>/` with `metrics.csv` and `summary.json`.
@@ -118,3 +122,65 @@ Findings:
 What v2.0.2 has to show: batching changes both costs. One transaction per batch pays the
 fixed part of the DuckDB commit once per batch instead of once per message; one export per
 batch writes the table once per batch. The per-row work (insert, offset update) stays.
+
+### v2.0.2 micro-batching
+
+How it works (`process_batch` in `lakehouse_consumer.py`, off by default):
+
+- Messages are buffered per partition. A batch closes when it holds `BATCH_MAX_MESSAGES`
+  messages or when its oldest message has waited `BATCH_MAX_WAIT_MS`, whichever comes
+  first. The time rule means a quiet stream never waits for a full batch.
+- One batch = one DuckDB transaction (all changes and the last offset), one Parquet export,
+  one Kafka commit, in the same order as for one message.
+- A message error anywhere in the batch rolls the batch back; the same messages are then
+  processed one at a time, so the bad one is dead-lettered and the others are applied.
+- A crash after the DuckDB commit and before the Kafka commit: Kafka redelivers the batch
+  and the offset check skips what was already applied. `test_batch.py` covers each case.
+- The buffer is flushed before the next poll, so it never holds more than
+  `BATCH_MAX_MESSAGES` plus one poll's records.
+
+The expected trade-off: throughput should rise because the fixed costs are paid once per batch, and a
+message can wait up to `BATCH_MAX_WAIT_MS` before it is applied. Both are measured below.
+
+Same machine as the baseline, 2026-12-15. The batched drains read 28,602 messages (the
+baseline's 28,000 plus the rows of the first steady-rate test); both start from an empty
+DuckDB file, so the table grows the same way.
+
+**Throughput (drain)**
+
+| Run | Batch | Messages | Transactions | Throughput (msg/s) | vs baseline | Share of time (db / export / commit) |
+|---|---|---|---|---|---|---|
+| `001313_drain` (v2.0.1) | 1 | 28,000 | 28,000 | 24.6 | 1× | 36% / 56% / 8% |
+| `010442_drain_b100` | 100 | 28,602 | 345 | 160.6 | 6.5× | 94% / 5% / 1% |
+| `010750_drain_b500` | 500 | 28,602 | 87 | 211.0 | 8.6× | 98% / 2% / 0.2% |
+
+**End-to-end latency at 20 rows per second** (PostgreSQL commit to Kafka commit, 600 rows)
+
+| Run | Batch | p50 | p95 | p99 | Max |
+|---|---|---|---|---|---|
+| `005700_rate20` | 1 | 821 ms | 978 ms | 1,046 ms | 1,139 ms |
+| `011049_rate20` | 1 | 684 ms | 882 ms | 924 ms | 952 ms |
+| `011139_rate20_b100` | 100 / 1,000 ms | 1,691 ms | 2,398 ms | 2,547 ms | 2,770 ms |
+
+No negative latencies in any run: the PostgreSQL and host clocks agreed.
+
+Findings:
+
+1. **Throughput: 6.5× with batches of 100, 8.6× with 500.** The export and the Kafka commit,
+   56% and 8% of the time before, now take 5% and 1% (batch 100).
+2. **Latency: about +1 s at p50 and +1.5 s at p99** with a 1-second batch window, at 20 rows
+   per second. That is the price of the throughput. Without batching the consumer itself
+   takes about 18 ms per message, so most of the 0.7–0.8 s baseline latency is spent before
+   the message reaches the consumer (PostgreSQL → Debezium → Kafka); that part was not
+   measured separately.
+3. **The bottleneck moved again: the DuckDB transaction now takes 94–98% of the time.**
+   Per message that is about 4.7 ms at batch 500 (1 / 211 msg/s × 98%), against 11.5 ms one
+   at a time. Batching removed the fixed cost of each commit; what is left is the work per
+   row: one lookup and one upsert per change, each a separate call from Python.
+4. Batches were smaller than the limit on average: 83 messages for a limit of 100 (345
+   transactions), 329 for 500 (87). Why is not analysed yet; every message's `batch_size`
+   is in the runs' `metrics.csv`.
+
+Batching stays off by default (`BATCH_MAX_MESSAGES=1`) until the crash tests of v2.0.4 have
+run against it.
+

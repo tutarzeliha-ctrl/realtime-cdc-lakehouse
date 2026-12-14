@@ -29,7 +29,8 @@ def read_metrics(path: str | Path) -> list[dict]:
             for key, value in raw.items():
                 if value in ("", None):
                     row[key] = None
-                elif key in ("offset", "messages_applied", "source_ts_ms", "kafka_ts_ms", "done_ts_ms"):
+                elif key in ("offset", "messages_applied", "source_ts_ms", "kafka_ts_ms",
+                             "done_ts_ms", "batch_size"):
                     row[key] = int(value)
                 else:
                     row[key] = float(value)
@@ -77,7 +78,16 @@ def summarize_drain(rows: list[dict]) -> dict:
         for step in ("db", "export", "commit")
     }
     summary["export_ms_by_table_size"] = export_by_table_size(rows)
+    summary["batches"] = count_batches(rows)
     return summary
+
+
+def count_batches(rows: list[dict]) -> Optional[int]:
+    """Number of DuckDB transactions in the run. A batch of n messages writes n rows with
+    batch_size n; runs from before v2.0.2 have no batch_size and count one per message."""
+    if not rows:
+        return 0
+    return round(sum(1 / (r.get("batch_size") or 1) for r in rows))
 
 
 def export_by_table_size(rows: list[dict], bucket: int = 1000) -> list[dict]:
@@ -111,4 +121,5 @@ def summarize_latency(rows: list[dict], from_offset: int = 0) -> dict:
         "e2e_latency_ms": _stats(latencies),
         "negative_latencies": sum(1 for v in latencies if v < 0),
         "processing_ms": _stats(r["total_ms"] for r in picked),
+        "batches": count_batches(picked),
     }
