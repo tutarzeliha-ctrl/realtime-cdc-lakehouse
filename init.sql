@@ -19,3 +19,16 @@ CREATE TABLE IF NOT EXISTS public.debezium_heartbeat (
     id INT PRIMARY KEY,
     beat_at TIMESTAMPTZ NOT NULL
 );
+
+-- Benchmarks (v2.0): same columns as orders, captured to its own topic
+-- (dbserver1.public.bench_orders), so load tests never touch orders or its topic.
+-- Empty unless a benchmark runs; see docs/BENCHMARKS.md.
+CREATE TABLE IF NOT EXISTS public.bench_orders (
+    order_id BIGINT PRIMARY KEY,
+    customer_name VARCHAR(255) NOT NULL,
+    amount NUMERIC(12, 3) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.bench_orders REPLICA IDENTITY FULL;

@@ -9,7 +9,7 @@
     "database.password": "change_me_local_password",
     "database.dbname": "app_db",
     "topic.prefix": "dbserver1",
-    "table.include.list": "public.orders,public.debezium_heartbeat",
+    "table.include.list": "public.orders,public.debezium_heartbeat,public.bench_orders",
     "plugin.name": "pgoutput",
     "slot.name": "orders_cdc_slot",
     "publication.name": "orders_cdc_pub",

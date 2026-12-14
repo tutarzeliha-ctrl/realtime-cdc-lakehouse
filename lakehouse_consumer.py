@@ -1,4 +1,5 @@
 import base64
+import csv
 import json
 import logging
 import os
@@ -25,6 +26,78 @@ DEFAULT_GROUP_ID = "lakehouse-cdc-consumer-v1"
 DEFAULT_DUCKDB_PATH = "lakehouse.duckdb"
 DEFAULT_PARQUET_PATH = "orders_snapshot.parquet"
 DEFAULT_DEAD_LETTER_FILENAME = "dead_letters.parquet"
+DEFAULT_AUTO_OFFSET_RESET = "earliest"
+
+BENCH_METRICS_COLUMNS = [
+    "offset",
+    "messages_applied",
+    "source_ts_ms",
+    "kafka_ts_ms",
+    "done_ts_ms",
+    "db_ms",
+    "export_ms",
+    "commit_ms",
+    "total_ms",
+]
+
+
+class BenchRecorder:
+    """Per-message timings for benchmarks (v2.0.1). Off unless BENCH_METRICS_PATH is set.
+
+    One CSV row per applied message: the time spent in the DuckDB transaction, the
+    Parquet export and the Kafka commit, plus the PostgreSQL commit time from the
+    Debezium envelope (source.ts_ms) and the wall-clock time the message was done, so
+    end-to-end latency can be computed afterwards. It only observes: the order of the
+    three steps and what they do are unchanged.
+    """
+
+    def __init__(self, path: str) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        is_new = not target.exists() or target.stat().st_size == 0
+        # Line-buffered, so the rows survive if the process is stopped from outside.
+        self._file = open(target, "a", newline="", encoding="utf-8", buffering=1)
+        self._writer = csv.writer(self._file)
+        if is_new:
+            self._writer.writerow(BENCH_METRICS_COLUMNS)
+        self.messages_applied = 0
+
+    def record(
+        self,
+        offset: int,
+        source_ts_ms: Optional[int],
+        kafka_ts_ms: Optional[int],
+        db_s: float,
+        export_s: float,
+        commit_s: float,
+    ) -> None:
+        self.messages_applied += 1
+        self._writer.writerow(
+            [
+                int(offset),
+                self.messages_applied,
+                "" if source_ts_ms is None else int(source_ts_ms),
+                "" if kafka_ts_ms is None else int(kafka_ts_ms),
+                int(time.time() * 1000),
+                round(db_s * 1000, 3),
+                round(export_s * 1000, 3),
+                round(commit_s * 1000, 3),
+                round((db_s + export_s + commit_s) * 1000, 3),
+            ]
+        )
+
+    def close(self) -> None:
+        self._file.close()
+
+
+def _source_ts_ms(envelope: Optional[Dict[str, Any]]) -> Optional[int]:
+    """PostgreSQL commit time of the change, as Debezium reports it (source.ts_ms)."""
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("source"), dict):
+        return None
+    try:
+        return int(envelope["source"]["ts_ms"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def decode_precise_decimal(value: Any, scale: int = 0) -> Decimal:
@@ -434,8 +507,11 @@ def process_single_message(
     raw_value: Any,
     parquet_path: str = DEFAULT_PARQUET_PATH,
     dead_letter_path: Optional[str] = None,
+    kafka_timestamp_ms: Optional[int] = None,
+    recorder: Optional[BenchRecorder] = None,
 ) -> bool:
     """Process one Kafka message transactionally, export Parquet, and commit Kafka offset."""
+    started = time.perf_counter()
     last_applied = get_last_applied_offset(conn, topic, partition_id)
     if last_applied is not None and int(offset) <= last_applied:
         logger.info(
@@ -496,12 +572,14 @@ def process_single_message(
         except Exception:
             pass
         raise
+    db_done = time.perf_counter()
 
     export_parquet_atomic(conn, parquet_path)
     if poison is not None:
         # Before the Kafka commit: if this export fails, the message is redelivered, skipped
         # by the offset check, and the restart export below brings the file up to date.
         export_dead_letters_atomic(conn, dead_letter_path or dead_letter_path_for(parquet_path))
+    export_done = time.perf_counter()
 
     tp = TopicPartition(topic, partition_id)
     offsets_to_commit = {tp: OffsetAndMetadata(int(offset) + 1, "")}
@@ -509,6 +587,17 @@ def process_single_message(
         consumer.commit(offsets_to_commit)
     except KafkaError as exc:
         raise RuntimeError(f"Failed to commit Kafka offset {topic}[{partition_id}]={int(offset)+1}: {exc}") from exc
+    commit_done = time.perf_counter()
+
+    if recorder is not None:
+        recorder.record(
+            offset=int(offset),
+            source_ts_ms=_source_ts_ms(envelope),
+            kafka_ts_ms=kafka_timestamp_ms,
+            db_s=db_done - started,
+            export_s=export_done - db_done,
+            commit_s=commit_done - export_done,
+        )
 
     logger.info(
         "Committed Kafka offset %s[%s]->%s (last_applied_offset=%s) and refreshed Parquet snapshot.",
@@ -524,6 +613,7 @@ def build_consumer(
     bootstrap_servers: Optional[list[str]] = None,
     group_id: str = DEFAULT_GROUP_ID,
     topic: str = DEFAULT_TOPIC,
+    auto_offset_reset: str = DEFAULT_AUTO_OFFSET_RESET,
 ) -> KafkaConsumer:
     """Create a KafkaConsumer configured for manual transactional offset commits."""
     servers = bootstrap_servers or DEFAULT_BOOTSTRAP_SERVERS
@@ -531,7 +621,7 @@ def build_consumer(
         bootstrap_servers=servers,
         group_id=group_id,
         enable_auto_commit=False,
-        auto_offset_reset="earliest",
+        auto_offset_reset=auto_offset_reset,
         value_deserializer=lambda v: v,
         api_version=(2, 6, 0),
     )
@@ -547,6 +637,8 @@ def run_consumer_loop(
     group_id: str = DEFAULT_GROUP_ID,
     topic: str = DEFAULT_TOPIC,
     poll_timeout_ms: int = 1000,
+    auto_offset_reset: str = DEFAULT_AUTO_OFFSET_RESET,
+    metrics_path: Optional[str] = None,
 ) -> None:
     """Run the CDC consumer loop with DuckDB persistence and atomic Parquet exports."""
     conn = duckdb.connect(duckdb_path)
@@ -561,7 +653,9 @@ def run_consumer_loop(
         bootstrap_servers=bootstrap_servers,
         group_id=group_id,
         topic=topic,
+        auto_offset_reset=auto_offset_reset,
     )
+    recorder = BenchRecorder(metrics_path) if metrics_path else None
 
     try:
         while True:
@@ -580,8 +674,12 @@ def run_consumer_loop(
                         raw_value=msg.value,
                         parquet_path=parquet_path,
                         dead_letter_path=dead_letter_path,
+                        kafka_timestamp_ms=getattr(msg, "timestamp", None),
+                        recorder=recorder,
                     )
     finally:
+        if recorder is not None:
+            recorder.close()
         try:
             consumer.close()
         except Exception:
@@ -599,6 +697,9 @@ def main() -> None:
     dead_letter_path = os.getenv("DEAD_LETTER_PARQUET_PATH") or dead_letter_path_for(parquet_path)
     topic = os.getenv("KAFKA_TOPIC", DEFAULT_TOPIC)
     group_id = os.getenv("KAFKA_GROUP_ID", DEFAULT_GROUP_ID)
+    # Benchmarks only (v2.0.1); both unset in normal runs.
+    auto_offset_reset = os.getenv("KAFKA_AUTO_OFFSET_RESET", DEFAULT_AUTO_OFFSET_RESET)
+    metrics_path = os.getenv("BENCH_METRICS_PATH") or None
     servers_env = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "")
     bootstrap_servers = (
         [s.strip() for s in servers_env.split(",") if s.strip()]
@@ -615,6 +716,8 @@ def main() -> None:
                 bootstrap_servers=bootstrap_servers,
                 group_id=group_id,
                 topic=topic,
+                auto_offset_reset=auto_offset_reset,
+                metrics_path=metrics_path,
             )
         except KeyboardInterrupt:
             logger.info("Consumer interrupted by user; shutting down cleanly.")
