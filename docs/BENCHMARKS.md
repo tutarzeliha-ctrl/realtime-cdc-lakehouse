@@ -75,6 +75,10 @@ python -m bench.run_rate --rows 600 --per-second 20   # steady-rate test
 # v2.0.2: the same tests with micro-batching
 python -m bench.run_drain --batch-size 100 --batch-wait-ms 1000
 python -m bench.run_rate --rows 600 --per-second 20 --batch-size 100 --batch-wait-ms 1000
+
+# v2.0.3: load above capacity, lag and memory once a second, rows checked against PostgreSQL
+python -m bench.run_overload --per-second 100 --seconds 60
+python -m bench.run_overload --per-second 100 --seconds 60 --batch-size 100 --batch-wait-ms 1000
 ```
 
 Each run writes `bench/results/<time>_<kind>/` with `metrics.csv` and `summary.json`.
@@ -183,4 +187,55 @@ Findings:
 
 Batching stays off by default (`BATCH_MAX_MESSAGES=1`) until the crash tests of v2.0.4 have
 run against it.
+
+### v2.0.3 backpressure and memory bounds
+
+Kafka is pull-based: the consumer receives messages only when it polls. The batched loop
+flushes its buffer before the next poll, so the buffer holds at most `BATCH_MAX_MESSAGES`
+plus one poll's records. A consumer slower than its input therefore leaves the backlog in
+Kafka, as consumer lag, not in its own memory. What v2.0.3 measures:
+
+| Question | How |
+|---|---|
+| Does the backlog stay in Kafka? | Lag (end of topic minus the group's committed offset), once a second, while rows arrive above capacity |
+| Does the consumer's memory stay flat? | RSS of the consumer process and its children (on Windows a venv's `python.exe` starts the real interpreter as a child), once a second |
+| Does the lag fall back to 0? | Time from the end of the load to lag 0 |
+| Is every row right afterwards? | `bench/verify.py`: every PostgreSQL row of the run is in DuckDB once, with the same amount and status; none missing, none extra |
+| Is a batch close to Kafka's poll limit? | Longest batch (transaction + export + commit) against `max.poll.interval.ms` (300 s). The consumer logs a warning when the work between two polls takes more than half of it |
+
+The limits of a pull model that this does not remove: a consumer further behind than
+Kafka's retention (7 days by default) loses the oldest unread messages, and a batch longer
+than `max.poll.interval.ms` makes Kafka hand the partition to another member and deliver
+the batch again. The replication slot is not affected by consumer lag: Debezium keeps
+writing to Kafka, so the backlog does not reach PostgreSQL.
+
+Scenarios: the same load, 100 rows per second for 60 seconds (6,000 rows), (A) one message
+at a time (capacity about 45 msg/s at 1,000 rows) and (B) batches of 100 (about 160 msg/s).
+Same machine, 2026-12-15. Each run starts from an empty DuckDB file.
+
+| | A: one at a time | B: batches of 100 / 1 s |
+|---|---|---|
+| Load reached | 6,000 rows in 60.4 s | 6,000 rows in 60.4 s |
+| Highest lag | **1,844 messages**, at 60.8 s (end of the load) | **150 messages**, at 12.7 s |
+| Lag back to 0 | 38.4 s after the load ended | 2.4 s after the load ended |
+| Consumer memory (RSS) | 47.4–65.1 MB | 47.2–52.9 MB |
+| Longest batch (transaction + export + commit) | 139 ms | 578 ms |
+| Rows checked against PostgreSQL | 6,000 of 6,000: none missing, extra or changed | 6,000 of 6,000: none missing, extra or changed |
+
+Findings:
+
+1. **The backlog stayed in Kafka.** In A the lag rose to 1,844 and fell back to 0. Memory rose
+   by about 13 MB in the first 40 seconds and then stayed between 58 and 65 MB while the lag
+   was falling by half: it did not follow the lag. B reached the same final table size with
+   6 MB of growth, so the extra memory in A is not explained by the table alone; it is not
+   analysed further, and in both runs it stayed bounded.
+2. **Batching removed the backlog at this load.** B kept up with 100 rows per second; its
+   highest lag, 150, is about one batch window of input (1 s at 100 rows per second) plus a
+   batch in progress, and it occurred at 12.7 s, not at the end of the load.
+3. **Nothing was lost or applied twice** in either run, checked row by row, not by count.
+4. **The poll limit is far away:** the longest batch took 578 ms, against 300 s for
+   `max.poll.interval.ms`.
+5. In A the consumer applied about 68 msg/s during the load (4,156 messages in 60.8 s) and
+   about 48 msg/s while draining (1,844 in 38.4 s): it slowed down as the table grew, as in
+   the v2.0.1 baseline.
 

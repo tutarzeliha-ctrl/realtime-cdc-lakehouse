@@ -124,6 +124,11 @@ of 100 and to 211.0 msg/s with batches of 500. At 20 rows per second, a 1-second
 added about 1 s to the median end-to-end latency. A message error in a batch falls back to one
 message at a time, so the bad one is dead-lettered and the others are applied.
 
+Backpressure (v2.0.3): at 100 rows per second, above the one-at-a-time capacity, the backlog
+built up in Kafka (lag up to 1,844 messages, back to 0 in 38 s) while the consumer's memory
+stayed between 47 and 65 MB; with batches of 100 the lag never passed 150. Both runs were
+checked row by row against PostgreSQL: 6,000 of 6,000 rows, none missing, extra or changed.
+
 ## Continuous integration
 
 Every push to `main` and every pull request runs two jobs on GitHub Actions (Ubuntu, Python 3.12):
@@ -138,7 +143,7 @@ Not covered by CI: the live pipeline (PostgreSQL, Debezium, Kafka) and the Airfl
 - Windows with PowerShell, Docker Desktop (Docker Compose v2)
 - Python 3.12
 
-Tested dependency versions are pinned in `requirements.txt` (`kafka-python-ng 2.2.3`, `duckdb 0.10.0`, `pyarrow 15.0.0`, `pytest 8.0.0`).
+Tested dependency versions are pinned in `requirements.txt` (`kafka-python-ng 2.2.3`, `duckdb 0.10.0`, `pyarrow 15.0.0`, `pytest 8.0.0`, and `psutil 6.1.1` for the memory readings of the benchmarks).
 
 ## Setup
 

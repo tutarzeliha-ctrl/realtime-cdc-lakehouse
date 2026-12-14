@@ -94,8 +94,21 @@ def count_metric_rows(run_dir: Path) -> int:
 
 
 def stop(proc: subprocess.Popen) -> None:
+    """Stop the consumer and any child process. On Windows a venv's python.exe starts the
+    real interpreter as a child, which must not keep the DuckDB file locked afterwards."""
+    children = []
+    try:
+        import psutil
+        children = psutil.Process(proc.pid).children(recursive=True)
+    except Exception:
+        pass
     proc.terminate()
     try:
         proc.wait(timeout=15)
     except subprocess.TimeoutExpired:
         proc.kill()
+    for child in children:
+        try:
+            child.kill()
+        except Exception:
+            pass

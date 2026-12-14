@@ -1,0 +1,41 @@
+{
+  "kind": "overload",
+  "run": "2026-12-15_012912_overload100_b100",
+  "target_rows_per_s": 100.0,
+  "achieved_rows_per_s": 99.8,
+  "rows": 6000,
+  "batch_size": 100,
+  "batch_wait_ms": 1000,
+  "order_ids": [
+    9035810,
+    9041809
+  ],
+  "machine": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.0",
+    "processor": "Intel64 Family 6 Model 170 Stepping 4, GenuineIntel"
+  },
+  "samples": 62,
+  "max_lag": 150,
+  "max_lag_at_s": 12.7,
+  "load_ended_at_s": 60.4,
+  "lag_zero_at_s": 62.8,
+  "drain_after_load_s": 2.4,
+  "rss_mb_min": 47.2,
+  "rss_mb_max": 52.9,
+  "max_batch_ms": 577.5,
+  "max_poll_interval_ms": 300000,
+  "verify": {
+    "source_rows": 6000,
+    "target_rows": 6000,
+    "missing": 0,
+    "extra": 0,
+    "changed": 0,
+    "examples": {
+      "missing": [],
+      "extra": [],
+      "changed": []
+    },
+    "ok": true
+  }
+}
