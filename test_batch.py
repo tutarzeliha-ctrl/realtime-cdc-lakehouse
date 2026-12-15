@@ -137,8 +137,8 @@ def test_should_flush(buffered, age_s, expected):
     assert consumer.should_flush(buffered, age_s, max_messages=100, max_wait_s=1.0) is expected
 
 
-def test_batching_is_off_by_default():
-    assert consumer.DEFAULT_BATCH_MAX_MESSAGES == 1
+def test_batching_is_on_by_default_since_v2_0_4():
+    assert (consumer.DEFAULT_BATCH_MAX_MESSAGES, consumer.DEFAULT_BATCH_MAX_WAIT_MS) == (100, 1000)
 
 
 class _StopLoop(Exception):

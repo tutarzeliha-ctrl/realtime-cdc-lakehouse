@@ -1,0 +1,61 @@
+{
+  "kind": "crash",
+  "run": "2026-12-15_193447_crash_after_db_commit",
+  "point": "after_db_commit",
+  "rows": 1000,
+  "order_ids": [
+    9043810,
+    9044809
+  ],
+  "batch_size": 100,
+  "crash_batch": 3,
+  "exit_code": 86,
+  "crash_exit_code_expected": 86,
+  "at_crash": {
+    "duckdb_rows": 300,
+    "duckdb_last_applied_offset": 44109,
+    "kafka_committed_offset": 44010,
+    "parquet_rows": 200,
+    "temp_files": []
+  },
+  "check_at_crash": {
+    "expected": {
+      "duckdb_ahead_of_kafka": true,
+      "snapshot_matches_duckdb": false,
+      "temp_file_left": false
+    },
+    "observed": {
+      "duckdb_ahead_of_kafka": true,
+      "snapshot_matches_duckdb": false,
+      "temp_file_left": false
+    },
+    "as_expected": true
+  },
+  "caught_up_after_restart_s": 11.7,
+  "restart_total_s": 12.4,
+  "after_restart": {
+    "duckdb_rows": 1000,
+    "duckdb_last_applied_offset": 44809,
+    "kafka_committed_offset": 44810,
+    "parquet_rows": 1000,
+    "temp_files": []
+  },
+  "verify": {
+    "source_rows": 1000,
+    "target_rows": 1000,
+    "missing": 0,
+    "extra": 0,
+    "changed": 0,
+    "examples": {
+      "missing": [],
+      "extra": [],
+      "changed": []
+    },
+    "ok": true
+  },
+  "passed": true,
+  "machine": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.0"
+  }
+}
