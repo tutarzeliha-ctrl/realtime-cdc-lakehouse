@@ -28,11 +28,52 @@ DEFAULT_DUCKDB_PATH = "lakehouse.duckdb"
 DEFAULT_PARQUET_PATH = "orders_snapshot.parquet"
 DEFAULT_DEAD_LETTER_FILENAME = "dead_letters.parquet"
 DEFAULT_AUTO_OFFSET_RESET = "earliest"
-# Micro-batching (v2.0.2). 1 message = one transaction, one export and one Kafka commit
-# per message, as before v2.0.2. Batching stays off by default until the recovery tests
-# of v2.0.4 have run against it.
-DEFAULT_BATCH_MAX_MESSAGES = 1
+# Micro-batching (v2.0.2), on by default since v2.0.4, after the crash tests: up to 100
+# messages or 1 second per DuckDB transaction, export and Kafka commit.
+# BATCH_MAX_MESSAGES=1 restores one message at a time.
+DEFAULT_BATCH_MAX_MESSAGES = 100
 DEFAULT_BATCH_MAX_WAIT_MS = 1000
+
+# Crash injection for the recovery tests (v2.0.4); off unless CRASH_AT is set. The process
+# ends with os._exit at the named point of the CRASH_AT_BATCH-th batch: no cleanup, no
+# closed files, like a killed process.
+CRASH_POINTS = ("in_transaction", "after_db_commit", "during_export", "after_export")
+CRASH_EXIT_CODE = 86
+_crash = {"at": None, "batch": 1, "seen": 0}
+
+
+def configure_crash(point: Optional[str], batch: int = 1) -> None:
+    if point and point not in CRASH_POINTS:
+        raise ValueError(f"CRASH_AT must be one of {CRASH_POINTS}, got {point!r}")
+    _crash.update(at=point or None, batch=int(batch), seen=0)
+
+
+def _crash_point(name: str) -> None:
+    if _crash["at"] == name and _crash["seen"] == _crash["batch"]:
+        logger.critical("CRASH_AT=%s: ending the process in batch %s", name, _crash["seen"])
+        logging.shutdown()
+        os._exit(CRASH_EXIT_CODE)
+
+
+def cleanup_stale_temp_files(parquet_path: str) -> int:
+    """Delete temporary export files left by a process that died during an export.
+
+    Each export writes to a uniquely named `.<name>_<random>.parquet.tmp` next to the
+    target and then renames it, so a crash in between leaves the file behind and a new
+    run never reuses its name. Safe at start-up: only this consumer writes to the folder.
+    """
+    folder = Path(parquet_path).parent
+    removed = 0
+    for stem in (Path(parquet_path).stem, Path(DEFAULT_DEAD_LETTER_FILENAME).stem):
+        for leftover in folder.glob(f".{stem}_*.parquet.tmp"):
+            try:
+                leftover.unlink()
+                removed += 1
+            except OSError as exc:
+                logger.warning("Could not remove stale temporary file %s: %s", leftover, exc)
+    if removed:
+        logger.warning("Removed %s temporary export file(s) left by an earlier crash", removed)
+    return removed
 # Kafka removes a consumer from its group when it does not poll for this long, and gives
 # its partitions to another member; the batch in progress is then delivered again. Set
 # explicitly (it is kafka-python's default) so the limit is visible and checked (v2.0.3).
@@ -524,6 +565,7 @@ def _copy_query_to_parquet_atomic(conn: duckdb.DuckDBPyConnection, query: str, p
         )
         if not tmp_path.exists():
             raise RuntimeError(f"Temporary Parquet file was not created: {tmp_path}")
+        _crash_point("during_export")
         os.replace(str(tmp_path), str(target_path))
     except Exception:
         if tmp_path.exists():
@@ -688,6 +730,7 @@ def process_batch(
         return 0
     started = time.perf_counter()
     tp = TopicPartition(topic, partition_id)
+    _crash["seen"] += 1
     last_applied = get_last_applied_offset(conn, topic, partition_id)
     pending = [m for m in messages if last_applied is None or int(m.offset) > last_applied]
     if not pending:
@@ -708,6 +751,7 @@ def process_batch(
                 if envelope is not None:      # tombstone: offset only
                     _apply_mutation(conn, envelope)
             upsert_last_applied_offset(conn, topic, partition_id, int(pending[-1].offset))
+            _crash_point("in_transaction")
             conn.execute("COMMIT;")
         except ValueError:
             conn.execute("ROLLBACK;")
@@ -735,9 +779,11 @@ def process_batch(
             ))
         return applied
     db_done = time.perf_counter()
+    _crash_point("after_db_commit")
 
     export_parquet_atomic(conn, parquet_path)
     export_done = time.perf_counter()
+    _crash_point("after_export")
 
     try:
         consumer.commit({tp: OffsetAndMetadata(int(pending[-1].offset) + 1, "")})
@@ -798,6 +844,7 @@ def run_consumer_loop(
     """Run the CDC consumer loop with DuckDB persistence and atomic Parquet exports."""
     conn = duckdb.connect(duckdb_path)
     init_duckdb(conn)
+    cleanup_stale_temp_files(parquet_path)
     # Rebuild the snapshot from committed DuckDB state on every (re)start. If a previous
     # run committed to DuckDB but failed to export Parquet, the redelivered message is
     # skipped by the local offset check, so this is where the snapshot catches up.
@@ -911,6 +958,8 @@ def main() -> None:
     metrics_path = os.getenv("BENCH_METRICS_PATH") or None
     batch_max_messages = int(os.getenv("BATCH_MAX_MESSAGES", DEFAULT_BATCH_MAX_MESSAGES))
     batch_max_wait_ms = int(os.getenv("BATCH_MAX_WAIT_MS", DEFAULT_BATCH_MAX_WAIT_MS))
+    # Recovery tests only (v2.0.4); unset in normal runs.
+    configure_crash(os.getenv("CRASH_AT"), int(os.getenv("CRASH_AT_BATCH", "1")))
     servers_env = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "")
     bootstrap_servers = (
         [s.strip() for s in servers_env.split(",") if s.strip()]

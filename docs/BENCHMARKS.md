@@ -79,6 +79,10 @@ python -m bench.run_rate --rows 600 --per-second 20 --batch-size 100 --batch-wai
 # v2.0.3: load above capacity, lag and memory once a second, rows checked against PostgreSQL
 python -m bench.run_overload --per-second 100 --seconds 60
 python -m bench.run_overload --per-second 100 --seconds 60 --batch-size 100 --batch-wait-ms 1000
+
+# v2.0.4: crash at each of the four points, then random hard kills under load
+python -m bench.run_crash --point all
+python -m bench.run_kill --rows 3000 --per-second 100 --kills 5
 ```
 
 Each run writes `bench/results/<time>_<kind>/` with `metrics.csv` and `summary.json`.
@@ -238,4 +242,65 @@ Findings:
 5. In A the consumer applied about 68 msg/s during the load (4,156 messages in 60.8 s) and
    about 48 msg/s while draining (1,844 in 38.4 s): it slowed down as the table grew, as in
    the v2.0.1 baseline.
+
+### v2.0.4 crash recovery
+
+Batching became the default in this release, after these tests. Two kinds of crash:
+
+**At a chosen point.** With `CRASH_AT` set (tests only), the consumer ends itself with
+`os._exit` at one of four points of the third batch: no cleanup, no files closed. The state
+at the crash is recorded and compared with what the design says it should be, then the
+consumer is restarted and must catch up.
+
+| Point | Expected at the crash | Why |
+|---|---|---|
+| `in_transaction` (before COMMIT) | DuckDB not ahead of Kafka; snapshot matches DuckDB; no temp file | The open transaction is never committed |
+| `after_db_commit` | DuckDB ahead of Kafka; snapshot behind DuckDB; no temp file | Export and Kafka commit never ran |
+| `during_export` (before the rename) | DuckDB ahead; snapshot behind; **a temp file left** | Each export writes a uniquely named temp file; the rename never happened |
+| `after_export` | DuckDB ahead; snapshot matches; no temp file | Only the Kafka commit is missing |
+
+After the restart, in every case: every row checked against PostgreSQL (`bench/verify.py`),
+the snapshot holds as many rows as DuckDB, and no temporary file is left.
+
+**At random moments.** `run_kill.py` sends rows at a steady rate and kills the consumer and
+its children from outside (TerminateProcess on Windows, SIGKILL on Linux) at random moments,
+several times, restarting it each time; the same checks run at the end. The seed is saved.
+
+A finding from writing the tests: the temp file of `during_export` was never cleaned up
+before v2.0.4. The data was always safe (the rename is atomic), but every such crash left a
+file of the size of the whole snapshot behind. The consumer now deletes them at start-up.
+The offline test first missed it: the simulated crash raised an ordinary exception, so the
+export's own `except Exception` cleanup ran. A real crash runs no cleanup; the simulation
+now raises a `BaseException`.
+
+**Results** (same machine, 2026-12-15; crash in the third batch of 100, 1,000 rows per point):
+
+| Point | DuckDB rows / last offset at the crash | Kafka committed | Snapshot rows | Temp file | As expected | After restart |
+|---|---|---|---|---|---|---|
+| `in_transaction` | 200 / 43,009 | 43,010 | 200 | none | yes | 1,000 / 1,000 rows, snapshot 1,000, no temp file |
+| `after_db_commit` | 300 / 44,109 | 44,010 | 200 | none | yes | 1,000 / 1,000, snapshot 1,000, no temp file |
+| `during_export` | 300 / 45,109 | 45,010 | 200 | `.bench_snapshot_98tc8c3f.parquet.tmp` | yes | 1,000 / 1,000, snapshot 1,000, **temp file removed** |
+| `after_export` | 300 / 46,109 | 46,010 | 300 | none | yes | 1,000 / 1,000, snapshot 1,000, no temp file |
+
+Every crash left the state the design predicted, and every restart ended with all rows
+present once, checked row by row.
+
+Random hard kills (`run_kill.py`, 100 rows per second, batches of 100):
+
+| Run | Rows | Kills | Life before each kill | Applied before the last kill | After the final restart |
+|---|---|---|---|---|---|
+| First | 3,000 | 5 | 2–6 s | 400 | 3,000 / 3,000, snapshot 3,000, no temp file |
+| Second | 6,000 | 5 | 8–14 s | 4,322 | 6,000 / 6,000, snapshot 6,000, no temp file |
+
+The first run passed but proved little: with lives of 2 to 6 seconds most kills landed while
+the consumer was still starting (opening DuckDB, joining the Kafka group), before it applied
+anything. The second run gave each consumer 8 to 14 seconds, so the kills landed while
+batches were being applied: 4,322 of 6,000 rows went in across the five killed consumers,
+and all 6,000 were in DuckDB and the snapshot, once, after the final restart.
+
+Known limit found on Windows: `os.replace` cannot replace a file that another process has
+open. A reader that holds the snapshot open while the consumer exports (the recovery tests
+themselves did, at first) makes the export fail with "access denied"; the consumer raises,
+retries after a restart, and loses nothing, but the snapshot is late. Linux allows the
+replace.
 

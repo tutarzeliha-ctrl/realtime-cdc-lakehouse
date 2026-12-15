@@ -65,7 +65,8 @@ def new_run_dir(kind: str) -> Path:
 
 
 def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest",
-                   batch_max_messages: int = 1, batch_max_wait_ms: int = 1000) -> subprocess.Popen:
+                   batch_max_messages: int = 1, batch_max_wait_ms: int = 1000,
+                   extra_env: dict | None = None) -> subprocess.Popen:
     """The normal consumer, pointed at the bench topic with its own group, DuckDB file and
     Parquet file, so the real lakehouse state is never touched. batch_max_messages 1 =
     one message at a time (the v2.0.1 baseline)."""
@@ -79,8 +80,10 @@ def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest",
         "BENCH_METRICS_PATH": str(run_dir / "metrics.csv"),
         "BATCH_MAX_MESSAGES": str(batch_max_messages),
         "BATCH_MAX_WAIT_MS": str(batch_max_wait_ms),
+        **(extra_env or {}),
     }
-    log = open(run_dir / "consumer.log", "w", encoding="utf-8")
+    # Appended, so a restarted consumer (recovery tests) keeps the log of the one before.
+    log = open(run_dir / "consumer.log", "a", encoding="utf-8")
     return subprocess.Popen([sys.executable, str(ROOT / "lakehouse_consumer.py")],
                             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
 
@@ -94,14 +97,15 @@ def count_metric_rows(run_dir: Path) -> int:
 
 
 def stop(proc: subprocess.Popen) -> None:
-    """Stop the consumer and any child process. On Windows a venv's python.exe starts the
-    real interpreter as a child, which must not keep the DuckDB file locked afterwards."""
-    children = []
+    """Stop the consumer and any child process, and wait until they are gone. On Windows a
+    venv's python.exe starts the real interpreter as a child; until that child has exited
+    it holds the lock on the DuckDB file, and reading the file fails."""
+    import psutil
+
     try:
-        import psutil
         children = psutil.Process(proc.pid).children(recursive=True)
-    except Exception:
-        pass
+    except psutil.NoSuchProcess:
+        children = []
     proc.terminate()
     try:
         proc.wait(timeout=15)
@@ -110,5 +114,53 @@ def stop(proc: subprocess.Popen) -> None:
     for child in children:
         try:
             child.kill()
-        except Exception:
+        except psutil.NoSuchProcess:
             pass
+    psutil.wait_procs(children, timeout=15)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Hard kill of the consumer and its children, with no chance to clean up (SIGKILL on
+    Linux, TerminateProcess on Windows): what a power cut or an OOM kill does."""
+    import psutil
+
+    try:
+        parent = psutil.Process(proc.pid)
+        procs = parent.children(recursive=True) + [parent]
+    except psutil.NoSuchProcess:
+        return
+    for p in procs:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(procs, timeout=15)
+
+
+def set_group_offset(group_id: str, offset: int, topic: str = BENCH_TOPIC) -> None:
+    """Start a new consumer group at `offset`, so a recovery run reads only its own rows.
+    Uses manual assignment: the group is not joined, so nothing is rebalanced."""
+    from kafka import KafkaConsumer
+    from kafka.structs import OffsetAndMetadata, TopicPartition
+
+    tp = TopicPartition(topic, 0)
+    client = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=group_id,
+                           enable_auto_commit=False, api_version=(2, 6, 0))
+    try:
+        client.assign([tp])
+        client.commit({tp: OffsetAndMetadata(offset, "")})
+    finally:
+        client.close()
+
+
+def committed_offset(group_id: str, topic: str = BENCH_TOPIC) -> int | None:
+    from kafka import KafkaConsumer
+    from kafka.structs import TopicPartition
+
+    tp = TopicPartition(topic, 0)
+    client = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=group_id,
+                           enable_auto_commit=False, api_version=(2, 6, 0))
+    try:
+        return client.committed(tp)
+    finally:
+        client.close()

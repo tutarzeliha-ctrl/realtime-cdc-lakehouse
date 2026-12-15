@@ -1,0 +1,72 @@
+{
+  "kind": "kill",
+  "run": "2026-12-15_194656_kill",
+  "seed": 450392,
+  "rows": 3000,
+  "target_rows_per_s": 100.0,
+  "achieved_rows_per_s": 99.66,
+  "order_ids": [
+    9046810,
+    9049809
+  ],
+  "batch_size": 100,
+  "kills": [
+    {
+      "kill": 1,
+      "after_s": 5.44,
+      "messages_applied_so_far": 400,
+      "temp_files_left": []
+    },
+    {
+      "kill": 2,
+      "after_s": 2.99,
+      "messages_applied_so_far": 400,
+      "temp_files_left": []
+    },
+    {
+      "kill": 3,
+      "after_s": 5.17,
+      "messages_applied_so_far": 400,
+      "temp_files_left": []
+    },
+    {
+      "kill": 4,
+      "after_s": 3.79,
+      "messages_applied_so_far": 400,
+      "temp_files_left": []
+    },
+    {
+      "kill": 5,
+      "after_s": 2.16,
+      "messages_applied_so_far": 400,
+      "temp_files_left": []
+    }
+  ],
+  "temp_files_before_final_start": [],
+  "caught_up_after_last_restart_s": 15.9,
+  "after_restart": {
+    "duckdb_rows": 3000,
+    "duckdb_last_applied_offset": 49809,
+    "kafka_committed_offset": 49810,
+    "parquet_rows": 3000,
+    "temp_files": []
+  },
+  "verify": {
+    "source_rows": 3000,
+    "target_rows": 3000,
+    "missing": 0,
+    "extra": 0,
+    "changed": 0,
+    "examples": {
+      "missing": [],
+      "extra": [],
+      "changed": []
+    },
+    "ok": true
+  },
+  "passed": true,
+  "machine": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.0"
+  }
+}

@@ -28,11 +28,13 @@ Debezium Connect 2.4  ──►  Kafka (cp-kafka 7.6.1, topic dbserver1.public.o
 
 ## Processing guarantees
 
-For each Kafka message, the consumer runs three steps in this order:
+Since v2.0.4 messages are applied in batches by default: up to 100 messages, or whatever
+arrived within 1 second (`BATCH_MAX_MESSAGES`, `BATCH_MAX_WAIT_MS`; `BATCH_MAX_MESSAGES=1`
+restores one message at a time). For each batch, the consumer runs three steps in this order:
 
-1. **DuckDB transaction:** apply the change to `orders` and write the message offset to `cdc_offsets.last_applied_offset`. Both are committed together or rolled back together.
+1. **DuckDB transaction:** apply the batch's changes to `orders` and write the last offset to `cdc_offsets.last_applied_offset`. All are committed together or rolled back together.
 2. **Parquet export:** write the full `orders` table to a temporary file, then replace `orders_snapshot.parquet` with `os.replace`.
-3. **Kafka commit:** commit `offset + 1` for the processed topic-partition only.
+3. **Kafka commit:** commit `last offset + 1` for the processed topic-partition only.
 
 What this gives:
 
@@ -40,6 +42,9 @@ What this gives:
 - **The local offset** decides whether a message has already been applied. If the process stops after step 1 but before step 3, Kafka redelivers the message and the consumer skips it instead of applying it twice.
 - **On every (re)start**, the Parquet snapshot is rebuilt from DuckDB. This covers the case where step 1 succeeded and step 2 failed: the redelivered message is skipped, and the snapshot catches up at restart.
 - Delivery from Kafka is at-least-once; duplicate application is prevented by the local offset check. DuckDB, Parquet and Kafka are not updated atomically as one unit.
+- **A message error in a batch** rolls the batch back; the same messages are then processed one at a time, so only the bad one is dead-lettered.
+- **On every (re)start**, temporary export files left by a process that died during an export are deleted (each export uses a new, uniquely named file, so a crash would otherwise leave one behind for good).
+- Each of these cases is tested by killing the consumer at that point (`test_recovery.py` offline, `bench/run_crash.py` and `bench/run_kill.py` against the live stack; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
 ### Messages that cannot be applied (dead letters)
 
@@ -128,6 +133,13 @@ Backpressure (v2.0.3): at 100 rows per second, above the one-at-a-time capacity,
 built up in Kafka (lag up to 1,844 messages, back to 0 in 38 s) while the consumer's memory
 stayed between 47 and 65 MB; with batches of 100 the lag never passed 150. Both runs were
 checked row by row against PostgreSQL: 6,000 of 6,000 rows, none missing, extra or changed.
+
+Crash recovery (v2.0.4): the consumer was killed at each of the four points of a batch
+(inside the DuckDB transaction, after its commit, during the export, after the export) and
+five more times at random moments under load. Every crash left the state the design
+predicted, and every restart ended with all rows present once. The tests found one defect:
+a crash during the export left the temporary file behind for good; the consumer now removes
+such files at start-up. After these tests, batching became the default.
 
 ## Continuous integration
 
