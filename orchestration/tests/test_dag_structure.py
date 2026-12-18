@@ -1,7 +1,7 @@
 """DAG structure checks. Skipped when Airflow is not installed (e.g. in the consumer's venv)."""
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 

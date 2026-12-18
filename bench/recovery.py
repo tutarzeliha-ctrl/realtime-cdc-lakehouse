@@ -88,8 +88,8 @@ def expected_at_crash(point: str, s: dict) -> dict:
     observed = (ahead, snapshot_current, temp_left)
     names = ("duckdb_ahead_of_kafka", "snapshot_matches_duckdb", "temp_file_left")
     return {
-        "expected": dict(zip(names, expected)),
-        "observed": dict(zip(names, observed)),
+        "expected": dict(zip(names, expected, strict=True)),
+        "observed": dict(zip(names, observed, strict=True)),
         "as_expected": observed == expected,
     }
 

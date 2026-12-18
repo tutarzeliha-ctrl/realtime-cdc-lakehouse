@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import duckdb
 import pytest
-from kafka.structs import OffsetAndMetadata, TopicPartition
+from kafka.structs import TopicPartition
 
 import lakehouse_consumer as consumer
 from test_bench import _insert_message

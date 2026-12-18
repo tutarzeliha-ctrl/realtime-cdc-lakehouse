@@ -5,10 +5,10 @@ import logging
 import os
 import tempfile
 import time
-from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 import duckdb
 from kafka import KafkaConsumer
@@ -795,7 +795,7 @@ def process_batch(
 
     if recorder is not None:
         recorder.record_batch(
-            [(m.offset, _source_ts_ms(e), m.timestamp_ms) for m, e in zip(pending, envelopes)],
+            [(m.offset, _source_ts_ms(e), m.timestamp_ms) for m, e in zip(pending, envelopes, strict=True)],
             db_s=db_done - started,
             export_s=export_done - db_done,
             commit_s=commit_done - export_done,

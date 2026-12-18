@@ -12,12 +12,12 @@ import os
 import time
 from datetime import datetime, timedelta
 
-from airflow.sdk.exceptions import AirflowFailException
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import dag, task
+from airflow.sdk.exceptions import AirflowFailException
 
-from alerts import notify_failure
 import pipeline_checks as checks
+from alerts import notify_failure
 
 KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
 CONNECT_URL = os.environ.get("CONNECT_URL", "http://connect:8083")

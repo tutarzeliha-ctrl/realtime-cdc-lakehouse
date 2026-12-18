@@ -1,4 +1,5 @@
 import json
+
 from kafka import KafkaConsumer
 
 KAFKA_TOPIC = "dbserver1.public.orders"
