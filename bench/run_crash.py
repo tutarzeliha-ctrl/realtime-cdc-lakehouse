@@ -18,10 +18,17 @@ import json
 import platform
 import time
 
-from bench.common import (kill_tree, new_run_dir, set_group_offset, start_consumer, stop,
-                          topic_end_offset, wait_for_end_offset)
+from bench.common import (
+    kill_tree,
+    new_run_dir,
+    set_group_offset,
+    start_consumer,
+    stop,
+    topic_end_offset,
+    wait_for_end_offset,
+)
 from bench.load_generator import insert_burst
-from bench.recovery import expected_at_crash, parquet_rows, state, temp_files, wait_until_committed
+from bench.recovery import expected_at_crash, state, wait_until_committed
 from bench.verify import verify_run
 
 POINTS = ("in_transaction", "after_db_commit", "during_export", "after_export")

@@ -21,8 +21,15 @@ import platform
 import threading
 import time
 
-from bench.common import (BENCH_TOPIC, BOOTSTRAP, count_metric_rows, new_run_dir, start_consumer,
-                          stop, topic_end_offset)
+from bench.common import (
+    BENCH_TOPIC,
+    BOOTSTRAP,
+    count_metric_rows,
+    new_run_dir,
+    start_consumer,
+    stop,
+    topic_end_offset,
+)
 from bench.load_generator import insert_at_rate, insert_burst
 from bench.stats import max_batch_ms, read_metrics, summarize_overload
 from bench.verify import verify_run

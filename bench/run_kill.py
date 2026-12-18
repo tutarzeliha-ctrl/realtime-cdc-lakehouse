@@ -20,8 +20,15 @@ import random
 import threading
 import time
 
-from bench.common import (count_metric_rows, kill_tree, new_run_dir, set_group_offset,
-                          start_consumer, stop, topic_end_offset)
+from bench.common import (
+    count_metric_rows,
+    kill_tree,
+    new_run_dir,
+    set_group_offset,
+    start_consumer,
+    stop,
+    topic_end_offset,
+)
 from bench.load_generator import insert_at_rate
 from bench.recovery import state, temp_files, wait_until_committed
 from bench.verify import verify_run
