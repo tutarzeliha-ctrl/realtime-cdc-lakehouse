@@ -1,5 +1,5 @@
 kafka-python-ng==2.2.3
-duckdb==0.10.0
+duckdb==2.0.1
 pyarrow==15.0.0
 pytest==8.0.0
 psutil==6.1.1
