@@ -11,6 +11,7 @@ repeated with --seed.
 
 Writes bench/results/<time>_kill/ with summary.json and consumer.log.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -57,7 +58,9 @@ def main() -> None:
 
     def generate() -> None:
         try:
-            load["first"], load["last"], load["achieved"] = insert_at_rate(args.rows, args.per_second)
+            load["first"], load["last"], load["achieved"] = insert_at_rate(
+                args.rows, args.per_second
+            )
         except Exception as exc:
             load["error"] = exc
 
@@ -70,14 +73,23 @@ def main() -> None:
         life = rng.uniform(args.min_s, args.max_s)
         time.sleep(life)
         if proc.poll() is not None:
-            raise SystemExit(f"The consumer stopped by itself (exit {proc.returncode}); see consumer.log")
+            raise SystemExit(
+                f"The consumer stopped by itself (exit {proc.returncode}); see consumer.log"
+            )
         kill_tree(proc)
         left = temp_files(run_dir)
-        kills.append({"kill": i + 1, "after_s": round(life, 2),
-                      "messages_applied_so_far": count_metric_rows(run_dir),
-                      "temp_files_left": left})
-        print(f"  kill {i + 1}: after {life:.1f} s, {kills[-1]['messages_applied_so_far']} applied so far,"
-              f" temp files left: {len(left)}")
+        kills.append(
+            {
+                "kill": i + 1,
+                "after_s": round(life, 2),
+                "messages_applied_so_far": count_metric_rows(run_dir),
+                "temp_files_left": left,
+            }
+        )
+        print(
+            f"  kill {i + 1}: after {life:.1f} s, {kills[-1]['messages_applied_so_far']} applied so far,"
+            f" temp files left: {len(left)}"
+        )
         time.sleep(1)
 
     writer.join()
@@ -92,8 +104,11 @@ def main() -> None:
 
     final = state(run_dir, group)
     verify = verify_run(run_dir / "bench.duckdb", load["first"], load["last"])
-    passed = (verify["ok"] and final["parquet_rows"] == final["duckdb_rows"] == args.rows
-              and not final["temp_files"])
+    passed = (
+        verify["ok"]
+        and final["parquet_rows"] == final["duckdb_rows"] == args.rows
+        and not final["temp_files"]
+    )
     summary = {
         "kind": "kill",
         "run": run_dir.name,

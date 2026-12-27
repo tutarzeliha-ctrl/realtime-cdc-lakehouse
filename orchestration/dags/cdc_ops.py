@@ -54,7 +54,9 @@ def check_freshness() -> dict:
 
 
 def check_connector() -> str:
-    problems = checks.evaluate_connector_status(checks.fetch_connector_status(CONNECT_URL, CONNECTOR_NAME))
+    problems = checks.evaluate_connector_status(
+        checks.fetch_connector_status(CONNECT_URL, CONNECTOR_NAME)
+    )
     if problems:
         raise AirflowFailException("Debezium is not capturing changes: " + " ".join(problems))
     print(f"Connector {CONNECTOR_NAME!r} and its tasks are RUNNING.")
@@ -159,7 +161,9 @@ def daily_analytics():
         problems = checks.evaluate_reconciliation(source, snapshot)
         if problems:
             raise ValueError(" ".join(problems))
-        print(f"PostgreSQL and snapshot agree: {source.row_count} orders, total {source.total_amount}.")
+        print(
+            f"PostgreSQL and snapshot agree: {source.row_count} orders, total {source.total_amount}."
+        )
         return {"orders": source.row_count, "total_amount": str(source.total_amount)}
 
     [connector_gate(), freshness_gate()] >> dbt_build >> reconcile_source_with_snapshot()

@@ -1,5 +1,6 @@
 """What a crashed or restarted bench consumer left on disk, and the checks the recovery
 tests (v2.0.4) make against it. Used by run_crash.py and run_kill.py."""
+
 from __future__ import annotations
 
 import time
@@ -80,10 +81,10 @@ def expected_at_crash(point: str, s: dict) -> dict:
     snapshot_current = s["parquet_rows"] == s["duckdb_rows"]
     temp_left = bool(s["temp_files"])
     expected = {
-        "in_transaction": (False, True, False),   # batch rolled back, nothing ahead
+        "in_transaction": (False, True, False),  # batch rolled back, nothing ahead
         "after_db_commit": (True, False, False),  # DuckDB ahead of snapshot and Kafka
-        "during_export": (True, False, True),     # half-written temp file left
-        "after_export": (True, True, False),      # only Kafka behind
+        "during_export": (True, False, True),  # half-written temp file left
+        "after_export": (True, True, False),  # only Kafka behind
     }[point]
     observed = (ahead, snapshot_current, temp_left)
     names = ("duckdb_ahead_of_kafka", "snapshot_matches_duckdb", "temp_file_left")
@@ -102,7 +103,9 @@ def wait_until_committed(group_id: str, target: int, proc, timeout_s: float = 60
         if committed is not None and committed >= target:
             return time.monotonic() - started
         if proc.poll() is not None:
-            raise SystemExit(f"The consumer stopped (exit code {proc.returncode}) before catching up")
+            raise SystemExit(
+                f"The consumer stopped (exit code {proc.returncode}) before catching up"
+            )
         if time.monotonic() - started > timeout_s:
             raise SystemExit(f"Timed out at committed offset {committed}, expected {target}")
         time.sleep(1)

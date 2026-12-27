@@ -18,6 +18,7 @@ from typing import Optional
 # Freshness
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class FreshnessResult:
     lag: int
@@ -26,7 +27,9 @@ class FreshnessResult:
     reason: str
 
 
-def evaluate_freshness(lag: int, snapshot_age_seconds: Optional[float], max_age_seconds: float) -> FreshnessResult:
+def evaluate_freshness(
+    lag: int, snapshot_age_seconds: Optional[float], max_age_seconds: float
+) -> FreshnessResult:
     """Decide whether the published data is stale.
 
     Stale means: there are unprocessed messages in Kafka (lag > 0) AND the consumer
@@ -37,21 +40,32 @@ def evaluate_freshness(lag: int, snapshot_age_seconds: Optional[float], max_age_
         raise ValueError(f"Consumer lag cannot be negative: {lag}")
 
     if lag == 0:
-        return FreshnessResult(lag, snapshot_age_seconds, False, "No unprocessed messages; the consumer is up to date.")
+        return FreshnessResult(
+            lag, snapshot_age_seconds, False, "No unprocessed messages; the consumer is up to date."
+        )
 
     if snapshot_age_seconds is None:
-        return FreshnessResult(lag, None, True, f"{lag} unprocessed message(s) and no Parquet snapshot has been published.")
+        return FreshnessResult(
+            lag,
+            None,
+            True,
+            f"{lag} unprocessed message(s) and no Parquet snapshot has been published.",
+        )
 
     if snapshot_age_seconds > max_age_seconds:
         return FreshnessResult(
-            lag, snapshot_age_seconds, True,
+            lag,
+            snapshot_age_seconds,
+            True,
             f"{lag} unprocessed message(s) and the snapshot was last published "
             f"{snapshot_age_seconds / 60:.1f} min ago (limit {max_age_seconds / 60:.0f} min). "
             "The consumer has probably stopped.",
         )
 
     return FreshnessResult(
-        lag, snapshot_age_seconds, False,
+        lag,
+        snapshot_age_seconds,
+        False,
         f"{lag} message(s) in progress; snapshot published {snapshot_age_seconds / 60:.1f} min ago.",
     )
 
@@ -86,7 +100,9 @@ def get_consumer_lag(bootstrap_servers: str, group_id: str, topic: str) -> int:
         return compute_lag(
             end_offsets={tp.partition: end[tp] for tp in tps},
             beginning_offsets={tp.partition: beginning[tp] for tp in tps},
-            committed_offsets={tp.partition: meta.offset for tp, meta in committed.items() if tp.topic == topic},
+            committed_offsets={
+                tp.partition: meta.offset for tp, meta in committed.items() if tp.topic == topic
+            },
         )
     finally:
         consumer.close()
@@ -111,6 +127,7 @@ def compute_lag(end_offsets: dict, beginning_offsets: dict, committed_offsets: d
 # ---------------------------------------------------------------------------
 # Debezium connector
 # ---------------------------------------------------------------------------
+
 
 def evaluate_connector_status(status: Optional[dict]) -> list[str]:
     """Check a Kafka Connect status response for one connector.
@@ -162,6 +179,7 @@ def fetch_connector_status(connect_url: str, connector: str, timeout: float = 10
 # Source reconciliation
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class Totals:
     row_count: int
@@ -177,9 +195,13 @@ def evaluate_reconciliation(source: Totals, snapshot: Totals) -> list[str]:
     """
     problems = []
     if source.row_count != snapshot.row_count:
-        problems.append(f"Row count differs: PostgreSQL {source.row_count}, snapshot {snapshot.row_count}.")
+        problems.append(
+            f"Row count differs: PostgreSQL {source.row_count}, snapshot {snapshot.row_count}."
+        )
     if source.total_amount != snapshot.total_amount:
-        problems.append(f"Total amount differs: PostgreSQL {source.total_amount}, snapshot {snapshot.total_amount}.")
+        problems.append(
+            f"Total amount differs: PostgreSQL {source.total_amount}, snapshot {snapshot.total_amount}."
+        )
     return problems
 
 
@@ -187,7 +209,9 @@ def fetch_source_totals(host: str, port: int, dbname: str, user: str, password: 
     import psycopg
 
     with psycopg.connect(host=host, port=port, dbname=dbname, user=user, password=password) as conn:
-        row = conn.execute("SELECT count(*), coalesce(sum(amount), 0) FROM public.orders").fetchone()
+        row = conn.execute(
+            "SELECT count(*), coalesce(sum(amount), 0) FROM public.orders"
+        ).fetchone()
     return Totals(int(row[0]), Decimal(row[1]))
 
 
@@ -209,6 +233,7 @@ def fetch_snapshot_totals(parquet_path: str) -> Totals:
 # Dead letters
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True)
 class DeadLetterResult:
     total: int
@@ -217,7 +242,9 @@ class DeadLetterResult:
     reason: str
 
 
-def evaluate_dead_letters(dead_lettered_at: list[str], now: float, window_seconds: float) -> DeadLetterResult:
+def evaluate_dead_letters(
+    dead_lettered_at: list[str], now: float, window_seconds: float
+) -> DeadLetterResult:
     """Alert only on messages dead-lettered within the window.
 
     The check runs every 5 minutes with a 15-minute window, so a new dead letter is
@@ -232,7 +259,9 @@ def evaluate_dead_letters(dead_lettered_at: list[str], now: float, window_second
     total = len(dead_lettered_at)
     if recent:
         return DeadLetterResult(
-            total, recent, True,
+            total,
+            recent,
+            True,
             f"{recent} message(s) dead-lettered in the last {window_seconds / 60:.0f} min "
             f"({total} in total). The consumer skipped them; inspect cdc_dead_letters.",
         )
@@ -246,13 +275,18 @@ def fetch_dead_letter_times(path: str) -> list[str]:
     import duckdb
 
     escaped = path.replace("'", "''")
-    rows = duckdb.connect().execute(f"SELECT dead_lettered_at FROM read_parquet('{escaped}')").fetchall()
+    rows = (
+        duckdb.connect()
+        .execute(f"SELECT dead_lettered_at FROM read_parquet('{escaped}')")
+        .fetchall()
+    )
     return [row[0] for row in rows]
 
 
 # ---------------------------------------------------------------------------
 # Replication slot (v1.5)
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class SlotResult:
@@ -263,7 +297,9 @@ class SlotResult:
     reason: str
 
 
-def evaluate_replication_slot(slot: Optional[dict], slot_name: str, max_retained_bytes: int) -> SlotResult:
+def evaluate_replication_slot(
+    slot: Optional[dict], slot_name: str, max_retained_bytes: int
+) -> SlotResult:
     """Decide whether the Debezium replication slot puts the source database at risk.
 
     PostgreSQL keeps every WAL segment the slot has not confirmed. If Debezium stops or
@@ -273,34 +309,55 @@ def evaluate_replication_slot(slot: Optional[dict], slot_name: str, max_retained
     gigabytes in minutes. A stopped connector is reported by the connector check.
     """
     if slot is None:
-        return SlotResult(False, None, None, True,
-                          f"Replication slot {slot_name!r} does not exist. Debezium cannot resume from "
-                          "where it stopped; changes made since then are not captured.")
+        return SlotResult(
+            False,
+            None,
+            None,
+            True,
+            f"Replication slot {slot_name!r} does not exist. Debezium cannot resume from "
+            "where it stopped; changes made since then are not captured.",
+        )
 
     active = slot.get("active")
     retained = slot.get("retained_bytes")
     state = "active" if active else "inactive"
 
     if slot.get("wal_status") == "lost" or retained is None:
-        return SlotResult(True, active, retained, True,
-                          f"Replication slot {slot_name!r} has lost WAL it still needed (wal_status="
-                          f"{slot.get('wal_status')!r}). Debezium cannot resume without a new snapshot.")
+        return SlotResult(
+            True,
+            active,
+            retained,
+            True,
+            f"Replication slot {slot_name!r} has lost WAL it still needed (wal_status="
+            f"{slot.get('wal_status')!r}). Debezium cannot resume without a new snapshot.",
+        )
 
     retained_mb = retained / (1024 * 1024)
     limit_mb = max_retained_bytes / (1024 * 1024)
     if retained > max_retained_bytes:
-        return SlotResult(True, active, retained, True,
-                          f"Replication slot {slot_name!r} ({state}) retains {retained_mb:.1f} MB of WAL "
-                          f"(limit {limit_mb:.0f} MB). Debezium is not confirming changes; the source "
-                          "database disk keeps growing.")
+        return SlotResult(
+            True,
+            active,
+            retained,
+            True,
+            f"Replication slot {slot_name!r} ({state}) retains {retained_mb:.1f} MB of WAL "
+            f"(limit {limit_mb:.0f} MB). Debezium is not confirming changes; the source "
+            "database disk keeps growing.",
+        )
 
-    return SlotResult(True, active, retained, False,
-                      f"Replication slot {slot_name!r} ({state}) retains {retained_mb:.1f} MB of WAL "
-                      f"(limit {limit_mb:.0f} MB).")
+    return SlotResult(
+        True,
+        active,
+        retained,
+        False,
+        f"Replication slot {slot_name!r} ({state}) retains {retained_mb:.1f} MB of WAL "
+        f"(limit {limit_mb:.0f} MB).",
+    )
 
 
-def fetch_replication_slot(host: str, port: int, dbname: str, user: str, password: str,
-                           slot_name: str) -> Optional[dict]:
+def fetch_replication_slot(
+    host: str, port: int, dbname: str, user: str, password: str, slot_name: str
+) -> Optional[dict]:
     """Read one slot from pg_replication_slots; None if it does not exist."""
     import psycopg
 

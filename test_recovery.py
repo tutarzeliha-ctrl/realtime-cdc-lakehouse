@@ -6,6 +6,7 @@ The process death is simulated: os._exit raises instead of ending pytest, and th
 connection is closed without COMMIT, which rolls back an open transaction as a real crash
 would. bench/run_crash.py does the same with real processes, Kafka and PostgreSQL.
 """
+
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -22,6 +23,7 @@ TP = TopicPartition(TOPIC, 0)
 
 class Died(BaseException):
     """BaseException, like a real os._exit: the export's `except Exception` cleanup must not run."""
+
     pass
 
 
@@ -29,6 +31,7 @@ class Died(BaseException):
 def no_real_exit(monkeypatch):
     def fake_exit(code):
         raise Died(code)
+
     monkeypatch.setattr(consumer.os, "_exit", fake_exit)
     yield
     consumer.configure_crash(None)
@@ -69,10 +72,10 @@ def _committed(kafka):
 # After a crash in batch 2 (offsets 3-5), with batch 1 (offsets 0-2) fully done:
 # rows in DuckDB, rows in the Parquet file, and whether a temporary file is left.
 EXPECTED_AT_CRASH = {
-    "in_transaction": (3, 3, False),     # batch 2 never committed
-    "after_db_commit": (6, 3, False),    # DuckDB ahead of the snapshot
-    "during_export": (6, 3, True),       # half-written temp file, old snapshot intact
-    "after_export": (6, 6, False),       # only the Kafka offset is behind
+    "in_transaction": (3, 3, False),  # batch 2 never committed
+    "after_db_commit": (6, 3, False),  # DuckDB ahead of the snapshot
+    "during_export": (6, 3, True),  # half-written temp file, old snapshot intact
+    "after_export": (6, 6, False),  # only the Kafka offset is behind
 }
 
 
@@ -87,8 +90,8 @@ def test_crash_and_restart(point, tmp_path):
     consumer.process_batch(conn, kafka, TOPIC, 0, first, parquet_path=str(parquet))
     with pytest.raises(Died):
         consumer.process_batch(conn, kafka, TOPIC, 0, second, parquet_path=str(parquet))
-    conn.close()                                     # the process is gone
-    assert _committed(kafka) == [3]                  # Kafka never saw batch 2 committed
+    conn.close()  # the process is gone
+    assert _committed(kafka) == [3]  # Kafka never saw batch 2 committed
 
     rows, snapshot_rows, temp_left = EXPECTED_AT_CRASH[point]
     check = duckdb.connect(str(db))
@@ -114,8 +117,15 @@ def test_crash_and_restart(point, tmp_path):
 
 def test_cleanup_removes_only_this_consumers_temp_files(tmp_path):
     parquet = tmp_path / "orders_snapshot.parquet"
-    stale = [tmp_path / ".orders_snapshot_ab12.parquet.tmp", tmp_path / ".dead_letters_cd34.parquet.tmp"]
-    kept = [tmp_path / "orders_snapshot.parquet", tmp_path / "notes.tmp", tmp_path / ".other_x.parquet.tmp"]
+    stale = [
+        tmp_path / ".orders_snapshot_ab12.parquet.tmp",
+        tmp_path / ".dead_letters_cd34.parquet.tmp",
+    ]
+    kept = [
+        tmp_path / "orders_snapshot.parquet",
+        tmp_path / "notes.tmp",
+        tmp_path / ".other_x.parquet.tmp",
+    ]
     for f in stale + kept:
         f.write_bytes(b"x")
     assert consumer.cleanup_stale_temp_files(str(parquet)) == 2
@@ -133,7 +143,9 @@ def test_crash_injection_is_off_unless_configured(tmp_path):
     conn = _start(tmp_path / "b.duckdb", tmp_path / "s.parquet")
     first, second = _batches()
     for batch in (first, second):
-        consumer.process_batch(conn, MagicMock(), TOPIC, 0, batch, parquet_path=str(tmp_path / "s.parquet"))
+        consumer.process_batch(
+            conn, MagicMock(), TOPIC, 0, batch, parquet_path=str(tmp_path / "s.parquet")
+        )
     assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 6
     conn.close()
 
@@ -144,16 +156,24 @@ from bench.recovery import duckdb_state, expected_at_crash, temp_files  # noqa: 
 
 
 def _state(last, committed, duck_rows, parquet_rows, temps=()):
-    return {"duckdb_last_applied_offset": last, "kafka_committed_offset": committed,
-            "duckdb_rows": duck_rows, "parquet_rows": parquet_rows, "temp_files": list(temps)}
+    return {
+        "duckdb_last_applied_offset": last,
+        "kafka_committed_offset": committed,
+        "duckdb_rows": duck_rows,
+        "parquet_rows": parquet_rows,
+        "temp_files": list(temps),
+    }
 
 
-@pytest.mark.parametrize("point, s", [
-    ("in_transaction", _state(199, 200, 200, 200)),
-    ("after_db_commit", _state(299, 200, 300, 200)),
-    ("during_export", _state(299, 200, 300, 200, [".bench_snapshot_x.parquet.tmp"])),
-    ("after_export", _state(299, 200, 300, 300)),
-])
+@pytest.mark.parametrize(
+    "point, s",
+    [
+        ("in_transaction", _state(199, 200, 200, 200)),
+        ("after_db_commit", _state(299, 200, 300, 200)),
+        ("during_export", _state(299, 200, 300, 200, [".bench_snapshot_x.parquet.tmp"])),
+        ("after_export", _state(299, 200, 300, 300)),
+    ],
+)
 def test_each_crash_point_has_its_own_expected_state(point, s):
     assert expected_at_crash(point, s)["as_expected"] is True
 
@@ -167,8 +187,9 @@ def test_a_state_from_the_wrong_point_is_flagged():
 def test_live_checks_read_the_run_folder(tmp_path):
     conn = _start(tmp_path / "bench.duckdb", tmp_path / "bench_snapshot.parquet")
     first, _ = _batches()
-    consumer.process_batch(conn, MagicMock(), TOPIC, 0, first,
-                           parquet_path=str(tmp_path / "bench_snapshot.parquet"))
+    consumer.process_batch(
+        conn, MagicMock(), TOPIC, 0, first, parquet_path=str(tmp_path / "bench_snapshot.parquet")
+    )
     conn.close()
     (tmp_path / ".bench_snapshot_ab.parquet.tmp").write_bytes(b"x")
     assert duckdb_state(tmp_path) == {"rows": 3, "last_applied_offset": 2}

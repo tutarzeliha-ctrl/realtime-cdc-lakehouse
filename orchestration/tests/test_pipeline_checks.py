@@ -17,14 +17,19 @@ TEN_MIN = 600
 
 # --- freshness rule --------------------------------------------------------
 
+
 def test_quiet_period_is_not_stale_even_with_old_snapshot():
     # No new orders for hours: lag is 0, the snapshot is old, and that is fine.
-    result = checks.evaluate_freshness(lag=0, snapshot_age_seconds=3 * 3600, max_age_seconds=TEN_MIN)
+    result = checks.evaluate_freshness(
+        lag=0, snapshot_age_seconds=3 * 3600, max_age_seconds=TEN_MIN
+    )
     assert result.stale is False
 
 
 def test_stopped_consumer_is_stale():
-    result = checks.evaluate_freshness(lag=340, snapshot_age_seconds=48 * 3600, max_age_seconds=TEN_MIN)
+    result = checks.evaluate_freshness(
+        lag=340, snapshot_age_seconds=48 * 3600, max_age_seconds=TEN_MIN
+    )
     assert result.stale is True
     assert "340 unprocessed" in result.reason
 
@@ -47,6 +52,7 @@ def test_negative_lag_is_rejected():
 
 # --- lag calculation -------------------------------------------------------
 
+
 def test_lag_uses_committed_offset_per_partition():
     lag = checks.compute_lag(
         end_offsets={0: 25, 1: 10},
@@ -64,6 +70,7 @@ def test_lag_for_never_committed_partition_starts_at_beginning():
 
 # --- snapshot age ----------------------------------------------------------
 
+
 def test_snapshot_age_from_file_modification_time(tmp_path):
     f = tmp_path / "orders_snapshot.parquet"
     f.write_bytes(b"x")
@@ -78,13 +85,16 @@ def test_missing_snapshot_has_no_age(tmp_path):
 
 # --- source reconciliation -------------------------------------------------
 
+
 def test_reconciliation_passes_when_totals_match():
     source = checks.Totals(2, Decimal("175.000"))
     assert checks.evaluate_reconciliation(source, checks.Totals(2, Decimal("175.000"))) == []
 
 
 def test_reconciliation_reports_count_and_amount_differences():
-    problems = checks.evaluate_reconciliation(checks.Totals(3, Decimal("200.000")), checks.Totals(2, Decimal("175.000")))
+    problems = checks.evaluate_reconciliation(
+        checks.Totals(3, Decimal("200.000")), checks.Totals(2, Decimal("175.000"))
+    )
     assert len(problems) == 2
 
 
@@ -102,6 +112,7 @@ def test_snapshot_totals_ignore_soft_deleted_rows(tmp_path):
 
 # --- alerts ----------------------------------------------------------------
 
+
 def test_alert_without_webhook_only_logs(monkeypatch, caplog):
     monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
     called = []
@@ -118,14 +129,20 @@ def test_alert_without_webhook_only_logs(monkeypatch, caplog):
 def test_alert_with_webhook_posts_message(monkeypatch):
     monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.example.invalid/x")
     sent = []
-    monkeypatch.setattr(alerts.urllib.request, "urlopen", lambda req, timeout: sent.append(req.data))
+    monkeypatch.setattr(
+        alerts.urllib.request, "urlopen", lambda req, timeout: sent.append(req.data)
+    )
     alerts.notify_failure({"task_instance": None, "exception": "Stale data"})
     assert sent and b"Stale data" in sent[0]
 
 
 # --- Debezium connector ----------------------------------------------------
 
-RUNNING = {"name": "orders-cdc-connector", "connector": {"state": "RUNNING"}, "tasks": [{"id": 0, "state": "RUNNING"}]}
+RUNNING = {
+    "name": "orders-cdc-connector",
+    "connector": {"state": "RUNNING"},
+    "tasks": [{"id": 0, "state": "RUNNING"}],
+}
 
 
 def test_running_connector_has_no_problems():
@@ -139,10 +156,21 @@ def test_unreachable_connect_is_reported():
 
 
 def test_failed_task_is_reported_with_first_trace_line():
-    status = {"name": "orders-cdc-connector", "connector": {"state": "RUNNING"},
-              "tasks": [{"id": 0, "state": "FAILED", "trace": "org.apache.kafka.connect.errors.ConnectException: slot lost\n\tat ..."}]}
+    status = {
+        "name": "orders-cdc-connector",
+        "connector": {"state": "RUNNING"},
+        "tasks": [
+            {
+                "id": 0,
+                "state": "FAILED",
+                "trace": "org.apache.kafka.connect.errors.ConnectException: slot lost\n\tat ...",
+            }
+        ],
+    }
     problems = checks.evaluate_connector_status(status)
-    assert problems == ["Task 0 is FAILED: org.apache.kafka.connect.errors.ConnectException: slot lost"]
+    assert problems == [
+        "Task 0 is FAILED: org.apache.kafka.connect.errors.ConnectException: slot lost"
+    ]
 
 
 def test_paused_connector_and_missing_tasks_are_reported():
@@ -151,7 +179,10 @@ def test_paused_connector_and_missing_tasks_are_reported():
 
 
 def test_fetch_connector_status_returns_none_when_connect_is_down():
-    assert checks.fetch_connector_status("http://127.0.0.1:9", "orders-cdc-connector", timeout=1) is None
+    assert (
+        checks.fetch_connector_status("http://127.0.0.1:9", "orders-cdc-connector", timeout=1)
+        is None
+    )
 
 
 # --- dead letters ------------------------------------------------------------
