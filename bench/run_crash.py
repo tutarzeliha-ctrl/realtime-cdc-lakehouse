@@ -11,6 +11,7 @@ design says it should be (bench/recovery.py: expected_at_crash), before the rest
 
 Writes bench/results/<time>_crash_<point>/ with summary.json and consumer.log.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -39,17 +40,20 @@ def crash_one(point: str, rows: int, batch_size: int, crash_batch: int) -> dict:
     run_dir = new_run_dir(f"crash_{point}")
     group = f"bench-{run_dir.name}"
     start = topic_end_offset()
-    set_group_offset(group, start)            # this run reads only its own rows
+    set_group_offset(group, start)  # this run reads only its own rows
     first, last = insert_burst(rows)
     wait_for_end_offset(start + rows)
     print(f"\n[{point}] {rows} rows (order_id {first}..{last}); crash in batch {crash_batch}")
 
-    proc = start_consumer(run_dir, batch_max_messages=batch_size,
-                          extra_env={"CRASH_AT": point, "CRASH_AT_BATCH": str(crash_batch)})
+    proc = start_consumer(
+        run_dir,
+        batch_max_messages=batch_size,
+        extra_env={"CRASH_AT": point, "CRASH_AT_BATCH": str(crash_batch)},
+    )
     try:
         exit_code = proc.wait(timeout=300)
     finally:
-        kill_tree(proc)                       # any child left by the venv launcher
+        kill_tree(proc)  # any child left by the venv launcher
     at_crash = state(run_dir, group)
     check = expected_at_crash(point, at_crash)
     print(f"  exit code {exit_code}; at the crash: {json.dumps(at_crash)}")
@@ -63,10 +67,15 @@ def crash_one(point: str, rows: int, batch_size: int, crash_batch: int) -> dict:
         stop(proc)
     final = state(run_dir, group)
     verify = verify_run(run_dir / "bench.duckdb", first, last)
-    passed = (verify["ok"] and final["parquet_rows"] == final["duckdb_rows"] == rows
-              and not final["temp_files"])
-    print(f"  after restart: {final['duckdb_rows']} rows, parquet {final['parquet_rows']}, "
-          f"temp files {final['temp_files']}; verify ok={verify['ok']} -> {'PASS' if passed else 'FAIL'}")
+    passed = (
+        verify["ok"]
+        and final["parquet_rows"] == final["duckdb_rows"] == rows
+        and not final["temp_files"]
+    )
+    print(
+        f"  after restart: {final['duckdb_rows']} rows, parquet {final['parquet_rows']}, "
+        f"temp files {final['temp_files']}; verify ok={verify['ok']} -> {'PASS' if passed else 'FAIL'}"
+    )
 
     summary = {
         "kind": "crash",
@@ -96,16 +105,22 @@ def main() -> None:
     parser.add_argument("--point", required=True, choices=POINTS + ("all",))
     parser.add_argument("--rows", type=int, default=1000)
     parser.add_argument("--batch-size", type=int, default=100)
-    parser.add_argument("--crash-batch", type=int, default=3,
-                        help="crash in this batch, so earlier batches are fully committed")
+    parser.add_argument(
+        "--crash-batch",
+        type=int,
+        default=3,
+        help="crash in this batch, so earlier batches are fully committed",
+    )
     args = parser.parse_args()
 
     points = POINTS if args.point == "all" else (args.point,)
     results = [crash_one(p, args.rows, args.batch_size, args.crash_batch) for p in points]
     print("\nSummary")
     for r in results:
-        print(f"  {r['point']:16s} exit={r['exit_code']}  as_expected_at_crash={r['check_at_crash']['as_expected']}"
-              f"  verify={r['verify']['ok']}  {'PASS' if r['passed'] else 'FAIL'}")
+        print(
+            f"  {r['point']:16s} exit={r['exit_code']}  as_expected_at_crash={r['check_at_crash']['as_expected']}"
+            f"  verify={r['verify']['ok']}  {'PASS' if r['passed'] else 'FAIL'}"
+        )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Offline tests for v2.0.3: the row-by-row check, the overload summary, the poll-interval
 warning and the memory probe. No Kafka, PostgreSQL or Docker needed."""
+
 import os
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 # --- row-by-row check ----------------------------------------------------------------
+
 
 def test_identical_rows_pass():
     rows = normalize([("1", "12.5", "CREATED"), ("2", "3.250", "CREATED")])
@@ -41,7 +43,9 @@ def test_duckdb_rows_read_what_the_consumer_wrote(tmp_path):
     conn = duckdb.connect(str(path))
     consumer.init_duckdb(conn)
     batch = [consumer.BufferedMessage(i, _insert_message(9_000_000 + i)) for i in range(3)]
-    consumer.process_batch(conn, MagicMock(), "t", 0, batch, parquet_path=str(tmp_path / "s.parquet"))
+    consumer.process_batch(
+        conn, MagicMock(), "t", 0, batch, parquet_path=str(tmp_path / "s.parquet")
+    )
     conn.close()
 
     rows = duckdb_rows(path, 9_000_000, 9_000_002)
@@ -51,9 +55,12 @@ def test_duckdb_rows_read_what_the_consumer_wrote(tmp_path):
 
 # --- overload summary ----------------------------------------------------------------
 
+
 def test_lag_that_drains_after_the_load_is_measured():
-    samples = [{"t_s": t, "lag": lag, "rss_mb": 80.0 + t / 10}
-               for t, lag in [(0, 0), (1, 40), (2, 90), (3, 120), (4, 60), (5, 0), (6, 0)]]
+    samples = [
+        {"t_s": t, "lag": lag, "rss_mb": 80.0 + t / 10}
+        for t, lag in [(0, 0), (1, 40), (2, 90), (3, 120), (4, 60), (5, 0), (6, 0)]
+    ]
     summary = summarize_overload(samples, load_ended_s=3.0)
     assert summary["max_lag"] == 120 and summary["max_lag_at_s"] == 3
     assert summary["lag_zero_at_s"] == 5
@@ -75,6 +82,7 @@ def test_max_batch_time_multiplies_the_shared_rows_back():
 
 # --- poll interval -------------------------------------------------------------------
 
+
 def test_slow_work_is_warned_before_kafka_drops_the_consumer():
     limit_ms = consumer.MAX_POLL_INTERVAL_MS
     assert consumer.warn_if_slow(limit_ms / 1000 * 0.6, "test") is True
@@ -86,6 +94,7 @@ def test_poll_interval_is_set_explicitly():
 
 
 # --- memory probe --------------------------------------------------------------------
+
 
 def test_memory_probe_reads_a_running_process():
     assert process_tree_rss_mb(os.getpid()) > 0

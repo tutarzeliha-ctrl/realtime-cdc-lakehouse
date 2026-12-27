@@ -1,5 +1,6 @@
 """Shared helpers for the benchmark scripts: PostgreSQL through psql in the compose
 container, Kafka end offsets, and starting a separate consumer for a run."""
+
 from __future__ import annotations
 
 import os
@@ -17,8 +18,23 @@ BENCH_TOPIC = "dbserver1.public.bench_orders"
 BENCH_ID_START = 9_000_000
 BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092")
 
-PSQL = ["docker", "compose", "exec", "-T", "postgres",
-        "psql", "-U", "app_user", "-d", "app_db", "-v", "ON_ERROR_STOP=1", "-q", "-A", "-t"]
+PSQL = [
+    "docker",
+    "compose",
+    "exec",
+    "-T",
+    "postgres",
+    "psql",
+    "-U",
+    "app_user",
+    "-d",
+    "app_db",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-q",
+    "-A",
+    "-t",
+]
 
 
 def psql(sql: str) -> str:
@@ -64,9 +80,13 @@ def new_run_dir(kind: str) -> Path:
     return run_dir
 
 
-def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest",
-                   batch_max_messages: int = 1, batch_max_wait_ms: int = 1000,
-                   extra_env: dict | None = None) -> subprocess.Popen:
+def start_consumer(
+    run_dir: Path,
+    auto_offset_reset: str = "earliest",
+    batch_max_messages: int = 1,
+    batch_max_wait_ms: int = 1000,
+    extra_env: dict | None = None,
+) -> subprocess.Popen:
     """The normal consumer, pointed at the bench topic with its own group, DuckDB file and
     Parquet file, so the real lakehouse state is never touched. batch_max_messages 1 =
     one message at a time (the v2.0.1 baseline)."""
@@ -84,8 +104,13 @@ def start_consumer(run_dir: Path, auto_offset_reset: str = "earliest",
     }
     # Appended, so a restarted consumer (recovery tests) keeps the log of the one before.
     log = open(run_dir / "consumer.log", "a", encoding="utf-8")
-    return subprocess.Popen([sys.executable, str(ROOT / "lakehouse_consumer.py")],
-                            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+    return subprocess.Popen(
+        [sys.executable, str(ROOT / "lakehouse_consumer.py")],
+        cwd=ROOT,
+        env=env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+    )
 
 
 def count_metric_rows(run_dir: Path) -> int:
@@ -144,8 +169,12 @@ def set_group_offset(group_id: str, offset: int, topic: str = BENCH_TOPIC) -> No
     from kafka.structs import OffsetAndMetadata, TopicPartition
 
     tp = TopicPartition(topic, 0)
-    client = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=group_id,
-                           enable_auto_commit=False, api_version=(2, 6, 0))
+    client = KafkaConsumer(
+        bootstrap_servers=BOOTSTRAP,
+        group_id=group_id,
+        enable_auto_commit=False,
+        api_version=(2, 6, 0),
+    )
     try:
         client.assign([tp])
         client.commit({tp: OffsetAndMetadata(offset, "")})
@@ -158,8 +187,12 @@ def committed_offset(group_id: str, topic: str = BENCH_TOPIC) -> int | None:
     from kafka.structs import TopicPartition
 
     tp = TopicPartition(topic, 0)
-    client = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=group_id,
-                           enable_auto_commit=False, api_version=(2, 6, 0))
+    client = KafkaConsumer(
+        bootstrap_servers=BOOTSTRAP,
+        group_id=group_id,
+        enable_auto_commit=False,
+        api_version=(2, 6, 0),
+    )
     try:
         return client.committed(tp)
     finally:

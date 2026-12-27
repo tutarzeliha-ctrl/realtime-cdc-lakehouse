@@ -177,7 +177,14 @@ def test_malformed_events_raise_errors(db_conn):
     with pytest.raises(ValueError):
         consumer._apply_mutation(
             db_conn,
-            {"op": "c", "after": {"customer_name": "Test", "status": "CREATED", "created_at": "2026-11-20T01:00:00Z"}},
+            {
+                "op": "c",
+                "after": {
+                    "customer_name": "Test",
+                    "status": "CREATED",
+                    "created_at": "2026-11-20T01:00:00Z",
+                },
+            },
         )
 
     with pytest.raises(ValueError):
@@ -456,6 +463,7 @@ def test_offset_upsert_failure_rolls_back_mutation_and_skips_commit(
     assert db_conn.execute("SELECT * FROM orders WHERE order_id = 77").fetchall() == []
     assert db_conn.execute("SELECT * FROM cdc_offsets").fetchall() == []
 
+
 class _StopLoop(Exception):
     pass
 
@@ -491,7 +499,9 @@ def test_restart_refreshes_stale_parquet_after_export_failure(monkeypatch, tmp_p
 
     conn = duckdb.connect(str(db_file))
     consumer.init_duckdb(conn)
-    consumer.process_single_message(conn, mock_consumer, topic, 0, 0, _create_msg(1, "10.000"), str(parquet_file))
+    consumer.process_single_message(
+        conn, mock_consumer, topic, 0, 0, _create_msg(1, "10.000"), str(parquet_file)
+    )
 
     real_export = consumer.export_parquet_atomic
     monkeypatch.setattr(
@@ -500,11 +510,15 @@ def test_restart_refreshes_stale_parquet_after_export_failure(monkeypatch, tmp_p
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("Simulated Parquet export failure")),
     )
     with pytest.raises(OSError):
-        consumer.process_single_message(conn, mock_consumer, topic, 0, 1, _create_msg(2, "20.000"), str(parquet_file))
+        consumer.process_single_message(
+            conn, mock_consumer, topic, 0, 1, _create_msg(2, "20.000"), str(parquet_file)
+        )
     monkeypatch.setattr(consumer, "export_parquet_atomic", real_export)
 
     # Kafka offset 1 was not committed, so Kafka redelivers it; the local offset skips it.
-    applied = consumer.process_single_message(conn, mock_consumer, topic, 0, 1, _create_msg(2, "20.000"), str(parquet_file))
+    applied = consumer.process_single_message(
+        conn, mock_consumer, topic, 0, 1, _create_msg(2, "20.000"), str(parquet_file)
+    )
     assert applied is False
     assert conn.execute("SELECT order_id FROM orders ORDER BY order_id").fetchall() == [(1,), (2,)]
     assert _parquet_order_ids(parquet_file) == [(1,)]  # stale snapshot before restart
@@ -555,7 +569,11 @@ def _broken_amount_msg(order_id: int) -> bytes:
 def test_poison_message_goes_to_dead_letter_and_stream_continues(db_conn, tmp_path: Path):
     parquet_file = tmp_path / "orders_snapshot.parquet"
     mock_consumer = MagicMock()
-    messages = [(10, _create_msg(501, "10.000")), (11, _broken_amount_msg(999)), (12, _create_msg(502, "20.000"))]
+    messages = [
+        (10, _create_msg(501, "10.000")),
+        (11, _broken_amount_msg(999)),
+        (12, _create_msg(502, "20.000")),
+    ]
 
     for offset, value in messages:
         consumer.process_single_message(
@@ -569,14 +587,26 @@ def test_poison_message_goes_to_dead_letter_and_stream_continues(db_conn, tmp_pa
         )
 
     # 1. Good orders before and after the bad message are applied; nothing from offset 11.
-    assert db_conn.execute("SELECT order_id FROM orders ORDER BY order_id").fetchall() == [(501,), (502,)]
+    assert db_conn.execute("SELECT order_id FROM orders ORDER BY order_id").fetchall() == [
+        (501,),
+        (502,),
+    ]
 
     # 2. The bad message is kept, not lost: one dead-letter row with its offset, payload and error.
     rows = db_conn.execute(
         "SELECT topic, partition_id, kafka_offset, order_id, raw_value, error_type, error_message, dead_lettered_at FROM cdc_dead_letters"
     ).fetchall()
     assert len(rows) == 1
-    topic, partition_id, kafka_offset, order_id, raw_value, error_type, error_message, dead_lettered_at = rows[0]
+    (
+        topic,
+        partition_id,
+        kafka_offset,
+        order_id,
+        raw_value,
+        error_type,
+        error_message,
+        dead_lettered_at,
+    ) = rows[0]
     assert (topic, partition_id, kafka_offset, order_id) == (TOPIC, 0, 11, 999)
     assert "not-base64!" in raw_value
     assert error_type == "ValueError"
@@ -658,14 +688,24 @@ def test_dead_letters_are_exported_to_parquet_next_to_the_snapshot(db_conn, tmp_
     mock_consumer = MagicMock()
 
     consumer.process_single_message(
-        conn=db_conn, consumer=mock_consumer, topic=TOPIC, partition_id=0,
-        offset=50, raw_value=_create_msg(801, "5.000"), parquet_path=str(parquet_file),
+        conn=db_conn,
+        consumer=mock_consumer,
+        topic=TOPIC,
+        partition_id=0,
+        offset=50,
+        raw_value=_create_msg(801, "5.000"),
+        parquet_path=str(parquet_file),
     )
     assert not dead_file.exists()  # nothing to export until a message is dead-lettered
 
     consumer.process_single_message(
-        conn=db_conn, consumer=mock_consumer, topic=TOPIC, partition_id=0,
-        offset=51, raw_value=_broken_amount_msg(802), parquet_path=str(parquet_file),
+        conn=db_conn,
+        consumer=mock_consumer,
+        topic=TOPIC,
+        partition_id=0,
+        offset=51,
+        raw_value=_broken_amount_msg(802),
+        parquet_path=str(parquet_file),
     )
     rows = duckdb.sql(
         f"SELECT kafka_offset, order_id, error_type FROM read_parquet('{dead_file.as_posix()}')"

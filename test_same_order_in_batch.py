@@ -5,6 +5,7 @@ payment and a shipment a few seconds apart can land in the same batch. The batch
 DuckDB transaction, and the result must be the same as applying the messages one at a
 time: one row per order, and the last change in Kafka order wins.
 """
+
 import base64
 import json
 from decimal import Decimal
@@ -34,17 +35,23 @@ def _message(op: str, order_id: int, status: str, ts_ms: int) -> bytes:
         "ts_ms": ts_ms,
         "source": {"ts_ms": ts_ms - 5, "table": "orders"},
         "before": None if op == "c" else {"order_id": order_id},
-        "after": {"order_id": order_id, "customer_name": f"Customer {order_id}",
-                  "amount": _amount_b64("250.000"), "status": status,
-                  "created_at": CREATED_AT},
+        "after": {
+            "order_id": order_id,
+            "customer_name": f"Customer {order_id}",
+            "amount": _amount_b64("250.000"),
+            "status": status,
+            "created_at": CREATED_AT,
+        },
     }
     return json.dumps({"payload": payload}).encode("utf-8")
 
 
 def _batch(*events, start_offset=0):
     """events: (op, order_id, status, ts_ms) in Kafka order."""
-    return [consumer.BufferedMessage(start_offset + i, _message(*event), event[3])
-            for i, event in enumerate(events)]
+    return [
+        consumer.BufferedMessage(start_offset + i, _message(*event), event[3])
+        for i, event in enumerate(events)
+    ]
 
 
 def _rows(conn, order_id):
@@ -73,16 +80,24 @@ def test_paid_then_shipped_in_one_batch_leaves_one_shipped_row(db_conn, tmp_path
     kafka = MagicMock()
 
     # Batch 1: order 501 is created.
-    consumer.process_batch(db_conn, kafka, TOPIC, 0,
-                           _batch(("c", 501, "CREATED", 1_000)), parquet_path=parquet)
+    consumer.process_batch(
+        db_conn, kafka, TOPIC, 0, _batch(("c", 501, "CREATED", 1_000)), parquet_path=parquet
+    )
 
     # Batch 2: paid and shipped seconds apart, with another order in between.
-    applied = consumer.process_batch(db_conn, kafka, TOPIC, 0, _batch(
-        ("u", 501, "PAID", 2_000),
-        ("c", 502, "CREATED", 2_500),
-        ("u", 501, "SHIPPED", 3_000),
-        start_offset=1,
-    ), parquet_path=parquet)
+    applied = consumer.process_batch(
+        db_conn,
+        kafka,
+        TOPIC,
+        0,
+        _batch(
+            ("u", 501, "PAID", 2_000),
+            ("c", 502, "CREATED", 2_500),
+            ("u", 501, "SHIPPED", 3_000),
+            start_offset=1,
+        ),
+        parquet_path=parquet,
+    )
 
     assert applied == 3
     # One row for 501, the last change wins, created_at is kept from the insert.
@@ -100,11 +115,18 @@ def test_paid_then_shipped_in_one_batch_leaves_one_shipped_row(db_conn, tmp_path
 def test_created_paid_and_shipped_all_in_one_batch(db_conn, tmp_path):
     kafka = MagicMock()
 
-    applied = consumer.process_batch(db_conn, kafka, TOPIC, 0, _batch(
-        ("c", 601, "CREATED", 1_000),
-        ("u", 601, "PAID", 1_400),
-        ("u", 601, "SHIPPED", 1_800),
-    ), parquet_path=str(tmp_path / "orders.parquet"))
+    applied = consumer.process_batch(
+        db_conn,
+        kafka,
+        TOPIC,
+        0,
+        _batch(
+            ("c", 601, "CREATED", 1_000),
+            ("u", 601, "PAID", 1_400),
+            ("u", 601, "SHIPPED", 1_800),
+        ),
+        parquet_path=str(tmp_path / "orders.parquet"),
+    )
 
     assert applied == 3
     assert _rows(db_conn, 601) == [("SHIPPED", "1800", CREATED_AT, False)]

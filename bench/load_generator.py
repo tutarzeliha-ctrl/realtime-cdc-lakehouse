@@ -9,6 +9,7 @@ messages (same envelope, same precise decimals) instead of a hand-made copy of t
 
 order_id starts at 9,000,000 and continues after the highest bench id already there.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -63,7 +64,9 @@ def insert_at_rate(rows: int, per_second: float) -> tuple[int, int, float]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(dest="mode", required=True)
     burst = sub.add_parser("burst", help="insert a backlog of rows")
     burst.add_argument("--rows", type=int, required=True)
@@ -78,7 +81,9 @@ def main() -> None:
         print(f"Inserted {args.rows} rows: order_id {first}..{last}")
     else:
         first, last, achieved = insert_at_rate(args.rows, args.per_second)
-        print(f"Inserted {args.rows} rows: order_id {first}..{last}, {achieved:.1f} rows/s achieved")
+        print(
+            f"Inserted {args.rows} rows: order_id {first}..{last}, {achieved:.1f} rows/s achieved"
+        )
 
 
 if __name__ == "__main__":

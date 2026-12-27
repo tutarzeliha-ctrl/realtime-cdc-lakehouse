@@ -8,6 +8,7 @@ The consumer starts with a new group at the END of the bench topic (latest), so 
 bench messages are not replayed. Warm-up rows are inserted until the consumer has
 processed one, which shows it has joined the group; they are not measured.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -25,16 +26,28 @@ def main() -> None:
     parser.add_argument("--rows", type=int, required=True)
     parser.add_argument("--per-second", type=float, required=True)
     parser.add_argument("--timeout-s", type=float, default=1800)
-    parser.add_argument("--batch-size", type=int, default=1,
-                        help="messages per DuckDB transaction; 1 = one at a time (baseline)")
-    parser.add_argument("--batch-wait-ms", type=int, default=1000,
-                        help="a batch also closes when its oldest message has waited this long")
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=1,
+        help="messages per DuckDB transaction; 1 = one at a time (baseline)",
+    )
+    parser.add_argument(
+        "--batch-wait-ms",
+        type=int,
+        default=1000,
+        help="a batch also closes when its oldest message has waited this long",
+    )
     args = parser.parse_args()
 
     suffix = "" if args.batch_size == 1 else f"_b{args.batch_size}"
     run_dir = new_run_dir(f"rate{args.per_second:g}{suffix}")
-    proc = start_consumer(run_dir, auto_offset_reset="latest",
-                          batch_max_messages=args.batch_size, batch_max_wait_ms=args.batch_wait_ms)
+    proc = start_consumer(
+        run_dir,
+        auto_offset_reset="latest",
+        batch_max_messages=args.batch_size,
+        batch_max_wait_ms=args.batch_wait_ms,
+    )
     try:
         warmups = 0
         while count_metric_rows(run_dir) == 0:
@@ -49,7 +62,9 @@ def main() -> None:
 
         from_offset = topic_end_offset()
         already = count_metric_rows(run_dir)
-        print(f"Consumer ready after {warmups} warm-up row(s). Sending {args.rows} rows at {args.per_second}/s")
+        print(
+            f"Consumer ready after {warmups} warm-up row(s). Sending {args.rows} rows at {args.per_second}/s"
+        )
         first, last, achieved = insert_at_rate(args.rows, args.per_second)
 
         started = time.time()
@@ -71,8 +86,11 @@ def main() -> None:
         "achieved_rows_per_s": round(achieved, 2),
         "order_ids": [first, last],
         "from_offset": from_offset,
-        "machine": {"system": platform.platform(), "python": platform.python_version(),
-                    "processor": platform.processor()},
+        "machine": {
+            "system": platform.platform(),
+            "python": platform.python_version(),
+            "processor": platform.processor(),
+        },
         **summarize_latency(read_metrics(run_dir / "metrics.csv"), from_offset=from_offset),
     }
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")

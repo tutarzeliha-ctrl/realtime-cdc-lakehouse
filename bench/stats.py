@@ -3,6 +3,7 @@
 Pure functions, no Kafka or PostgreSQL needed, so they are unit-tested offline
 (test_bench.py).
 """
+
 from __future__ import annotations
 
 import csv
@@ -29,8 +30,14 @@ def read_metrics(path: str | Path) -> list[dict]:
             for key, value in raw.items():
                 if value in ("", None):
                     row[key] = None
-                elif key in ("offset", "messages_applied", "source_ts_ms", "kafka_ts_ms",
-                             "done_ts_ms", "batch_size"):
+                elif key in (
+                    "offset",
+                    "messages_applied",
+                    "source_ts_ms",
+                    "kafka_ts_ms",
+                    "done_ts_ms",
+                    "batch_size",
+                ):
                     row[key] = int(value)
                 else:
                     row[key] = float(value)
@@ -101,7 +108,11 @@ def export_by_table_size(rows: list[dict], bucket: int = 1000) -> list[dict]:
         key = (r["messages_applied"] - 1) // bucket
         buckets.setdefault(key, []).append(r["export_ms"])
     return [
-        {"rows_from": k * bucket + 1, "rows_to": k * bucket + len(v), "export_ms_p50": percentile(v, 50)}
+        {
+            "rows_from": k * bucket + 1,
+            "rows_to": k * bucket + len(v),
+            "export_ms_p50": percentile(v, 50),
+        }
         for k, v in sorted(buckets.items())
     ]
 
@@ -142,7 +153,9 @@ def summarize_overload(samples: list[dict], load_ended_s: float) -> dict:
     lags = [x["lag"] for x in samples]
     rss = [x["rss_mb"] for x in samples if x.get("rss_mb") is not None]
     peak = max(samples, key=lambda x: x["lag"])
-    drained_at = next((x["t_s"] for x in samples if x["t_s"] >= load_ended_s and x["lag"] == 0), None)
+    drained_at = next(
+        (x["t_s"] for x in samples if x["t_s"] >= load_ended_s and x["lag"] == 0), None
+    )
     return {
         "samples": len(samples),
         "max_lag": max(lags),

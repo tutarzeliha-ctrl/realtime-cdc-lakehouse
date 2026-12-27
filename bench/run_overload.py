@@ -12,6 +12,7 @@ instead of in its own memory. Lag should grow while the load is above capacity a
 Writes bench/results/<time>_overload.../ with samples.csv (one row per second),
 metrics.csv, summary.json and consumer.log.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -44,8 +45,12 @@ class LagProbe:
         from kafka.structs import TopicPartition
 
         self.tp = TopicPartition(BENCH_TOPIC, 0)
-        self.client = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=group_id,
-                                    enable_auto_commit=False, api_version=(2, 6, 0))
+        self.client = KafkaConsumer(
+            bootstrap_servers=BOOTSTRAP,
+            group_id=group_id,
+            enable_auto_commit=False,
+            api_version=(2, 6, 0),
+        )
 
     def read(self) -> tuple[int, int | None]:
         end = int(self.client.end_offsets([self.tp])[self.tp])
@@ -82,13 +87,17 @@ def main() -> None:
     suffix = "" if args.batch_size == 1 else f"_b{args.batch_size}"
     run_dir = new_run_dir(f"overload{args.per_second:g}{suffix}")
     group_id = f"bench-{run_dir.name}"
-    proc = start_consumer(run_dir, auto_offset_reset="latest",
-                          batch_max_messages=args.batch_size, batch_max_wait_ms=args.batch_wait_ms)
+    proc = start_consumer(
+        run_dir,
+        auto_offset_reset="latest",
+        batch_max_messages=args.batch_size,
+        batch_max_wait_ms=args.batch_wait_ms,
+    )
     probe = LagProbe(group_id)
     samples: list[dict] = []
     load: dict = {}
     try:
-        while count_metric_rows(run_dir) == 0:          # warm-up: the consumer has joined
+        while count_metric_rows(run_dir) == 0:  # warm-up: the consumer has joined
             if proc.poll() is not None:
                 raise SystemExit(f"The consumer stopped; see {run_dir / 'consumer.log'}")
             insert_burst(1)
@@ -99,8 +108,10 @@ def main() -> None:
 
         def generate() -> None:
             try:
-                load["first"], load["last"], load["achieved"] = insert_at_rate(rows, args.per_second)
-            except Exception as exc:          # reported by the main loop
+                load["first"], load["last"], load["achieved"] = insert_at_rate(
+                    rows, args.per_second
+                )
+            except Exception as exc:  # reported by the main loop
                 load["error"] = exc
             load["ended"] = time.monotonic()
 
@@ -111,9 +122,16 @@ def main() -> None:
             end, committed = probe.read()
             t = time.monotonic() - started
             lag = max(0, end - (committed if committed is not None else from_offset))
-            samples.append({"t_s": round(t, 1), "end_offset": end, "committed": committed,
-                            "lag": lag, "rss_mb": process_tree_rss_mb(proc.pid),
-                            "processed": count_metric_rows(run_dir)})
+            samples.append(
+                {
+                    "t_s": round(t, 1),
+                    "end_offset": end,
+                    "committed": committed,
+                    "lag": lag,
+                    "rss_mb": process_tree_rss_mb(proc.pid),
+                    "processed": count_metric_rows(run_dir),
+                }
+            )
             print(f"t={t:6.1f}s  lag={lag:6d}  rss={samples[-1]['rss_mb'] or 0:7.1f} MB")
             if proc.poll() is not None:
                 raise SystemExit(f"The consumer stopped; see {run_dir / 'consumer.log'}")
@@ -144,8 +162,11 @@ def main() -> None:
         "batch_size": args.batch_size,
         "batch_wait_ms": args.batch_wait_ms,
         "order_ids": [load["first"], load["last"]],
-        "machine": {"system": platform.platform(), "python": platform.python_version(),
-                    "processor": platform.processor()},
+        "machine": {
+            "system": platform.platform(),
+            "python": platform.python_version(),
+            "processor": platform.processor(),
+        },
         **summarize_overload(samples, load["ended"] - started),
         "max_batch_ms": max_batch_ms(metrics),
         "max_poll_interval_ms": 300_000,

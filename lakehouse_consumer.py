@@ -74,6 +74,8 @@ def cleanup_stale_temp_files(parquet_path: str) -> int:
     if removed:
         logger.warning("Removed %s temporary export file(s) left by an earlier crash", removed)
     return removed
+
+
 # Kafka removes a consumer from its group when it does not poll for this long, and gives
 # its partitions to another member; the batch in progress is then delivered again. Set
 # explicitly (it is kafka-python's default) so the limit is visible and checked (v2.0.3).
@@ -81,17 +83,22 @@ MAX_POLL_INTERVAL_MS = 300_000
 SLOW_WORK_WARNING_SHARE = 0.5
 
 
-def warn_if_slow(elapsed_s: float, what: str, max_poll_interval_ms: int = MAX_POLL_INTERVAL_MS) -> bool:
+def warn_if_slow(
+    elapsed_s: float, what: str, max_poll_interval_ms: int = MAX_POLL_INTERVAL_MS
+) -> bool:
     """Log a warning when the work between two polls used more than half of the poll
     interval, well before Kafka would drop the consumer from the group."""
     limit_s = max_poll_interval_ms / 1000
     if elapsed_s > limit_s * SLOW_WORK_WARNING_SHARE:
         logger.warning(
             "%s took %.1f s between polls; Kafka drops the consumer at %.0f s (max.poll.interval.ms)",
-            what, elapsed_s, limit_s,
+            what,
+            elapsed_s,
+            limit_s,
         )
         return True
     return False
+
 
 BENCH_METRICS_COLUMNS = [
     "offset",
@@ -160,8 +167,15 @@ class BenchRecorder:
         stay comparable with the one-at-a-time baseline."""
         n = len(items)
         for offset, source_ts_ms, kafka_ts_ms in items:
-            self.record(offset, source_ts_ms, kafka_ts_ms,
-                        db_s / n, export_s / n, commit_s / n, batch_size=n)
+            self.record(
+                offset,
+                source_ts_ms,
+                kafka_ts_ms,
+                db_s / n,
+                export_s / n,
+                commit_s / n,
+                batch_size=n,
+            )
 
     def close(self) -> None:
         self._file.close()
@@ -221,7 +235,9 @@ def decode_precise_decimal(value: Any, scale: int = 0) -> Decimal:
         unscaled_dec = Decimal(unscaled_int).scaleb(-scale_int)
         return unscaled_dec.quantize(quant)
     except (InvalidOperation, ValueError, TypeError) as exc:
-        raise ValueError(f"Failed to decode precise decimal value={value!r}, scale={scale!r}: {exc}") from exc
+        raise ValueError(
+            f"Failed to decode precise decimal value={value!r}, scale={scale!r}: {exc}"
+        ) from exc
 
 
 def init_duckdb(conn: duckdb.DuckDBPyConnection) -> None:
@@ -542,7 +558,9 @@ def export_dead_letters_atomic(conn: duckdb.DuckDBPyConnection, dead_letter_path
     )
 
 
-def _copy_query_to_parquet_atomic(conn: duckdb.DuckDBPyConnection, query: str, parquet_path: str) -> None:
+def _copy_query_to_parquet_atomic(
+    conn: duckdb.DuckDBPyConnection, query: str, parquet_path: str
+) -> None:
     """Write a query result to a temporary Parquet file, then replace the target in one step."""
     target_path = Path(parquet_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -560,9 +578,7 @@ def _copy_query_to_parquet_atomic(conn: duckdb.DuckDBPyConnection, query: str, p
 
     escaped_tmp = str(tmp_path).replace("'", "''")
     try:
-        conn.execute(
-            f"COPY ({query}) TO '{escaped_tmp}' (FORMAT PARQUET);"
-        )
+        conn.execute(f"COPY ({query}) TO '{escaped_tmp}' (FORMAT PARQUET);")
         if not tmp_path.exists():
             raise RuntimeError(f"Temporary Parquet file was not created: {tmp_path}")
         _crash_point("during_export")
@@ -599,7 +615,9 @@ def process_single_message(
             offset,
             last_applied,
         )
-        consumer.commit({TopicPartition(topic, partition_id): OffsetAndMetadata(int(offset) + 1, "")})
+        consumer.commit(
+            {TopicPartition(topic, partition_id): OffsetAndMetadata(int(offset) + 1, "")}
+        )
         return False
 
     # Message errors (ValueError, including JSON and UTF-8 decode errors) come from the
@@ -664,7 +682,9 @@ def process_single_message(
     try:
         consumer.commit(offsets_to_commit)
     except KafkaError as exc:
-        raise RuntimeError(f"Failed to commit Kafka offset {topic}[{partition_id}]={int(offset)+1}: {exc}") from exc
+        raise RuntimeError(
+            f"Failed to commit Kafka offset {topic}[{partition_id}]={int(offset) + 1}: {exc}"
+        ) from exc
     commit_done = time.perf_counter()
 
     if recorder is not None:
@@ -690,10 +710,11 @@ def process_single_message(
 @dataclass
 class BufferedMessage:
     """A Kafka message held in the batch buffer."""
+
     offset: int
     value: Any
     timestamp_ms: Optional[int] = None
-    received_at: float = 0.0          # time.monotonic() when polled
+    received_at: float = 0.0  # time.monotonic() when polled
 
 
 def should_flush(buffered: int, oldest_age_s: float, max_messages: int, max_wait_s: float) -> bool:
@@ -734,8 +755,12 @@ def process_batch(
     last_applied = get_last_applied_offset(conn, topic, partition_id)
     pending = [m for m in messages if last_applied is None or int(m.offset) > last_applied]
     if not pending:
-        logger.info("Skipping already applied batch topic=%s partition=%s up to offset=%s",
-                    topic, partition_id, messages[-1].offset)
+        logger.info(
+            "Skipping already applied batch topic=%s partition=%s up to offset=%s",
+            topic,
+            partition_id,
+            messages[-1].offset,
+        )
         consumer.commit({tp: OffsetAndMetadata(int(messages[-1].offset) + 1, "")})
         return 0
 
@@ -748,7 +773,7 @@ def process_batch(
         conn.execute("BEGIN TRANSACTION;")
         try:
             for envelope in envelopes:
-                if envelope is not None:      # tombstone: offset only
+                if envelope is not None:  # tombstone: offset only
                     _apply_mutation(conn, envelope)
             upsert_last_applied_offset(conn, topic, partition_id, int(pending[-1].offset))
             _crash_point("in_transaction")
@@ -767,16 +792,27 @@ def process_batch(
         logger.warning(
             "Message error in batch topic=%s partition=%s offsets %s-%s; "
             "processing the batch one message at a time",
-            topic, partition_id, pending[0].offset, pending[-1].offset,
+            topic,
+            partition_id,
+            pending[0].offset,
+            pending[-1].offset,
         )
         applied = 0
         for m in pending:
-            applied += int(process_single_message(
-                conn=conn, consumer=consumer, topic=topic, partition_id=partition_id,
-                offset=m.offset, raw_value=m.value, parquet_path=parquet_path,
-                dead_letter_path=dead_letter_path, kafka_timestamp_ms=m.timestamp_ms,
-                recorder=recorder,
-            ))
+            applied += int(
+                process_single_message(
+                    conn=conn,
+                    consumer=consumer,
+                    topic=topic,
+                    partition_id=partition_id,
+                    offset=m.offset,
+                    raw_value=m.value,
+                    parquet_path=parquet_path,
+                    dead_letter_path=dead_letter_path,
+                    kafka_timestamp_ms=m.timestamp_ms,
+                    recorder=recorder,
+                )
+            )
         return applied
     db_done = time.perf_counter()
     _crash_point("after_db_commit")
@@ -789,20 +825,26 @@ def process_batch(
         consumer.commit({tp: OffsetAndMetadata(int(pending[-1].offset) + 1, "")})
     except KafkaError as exc:
         raise RuntimeError(
-            f"Failed to commit Kafka offset {topic}[{partition_id}]={int(pending[-1].offset)+1}: {exc}"
+            f"Failed to commit Kafka offset {topic}[{partition_id}]={int(pending[-1].offset) + 1}: {exc}"
         ) from exc
     commit_done = time.perf_counter()
 
     if recorder is not None:
         recorder.record_batch(
-            [(m.offset, _source_ts_ms(e), m.timestamp_ms) for m, e in zip(pending, envelopes, strict=True)],
+            [
+                (m.offset, _source_ts_ms(e), m.timestamp_ms)
+                for m, e in zip(pending, envelopes, strict=True)
+            ],
             db_s=db_done - started,
             export_s=export_done - db_done,
             commit_s=commit_done - export_done,
         )
     logger.info(
         "Committed batch of %s messages %s[%s]->%s and refreshed Parquet snapshot.",
-        len(pending), topic, partition_id, int(pending[-1].offset) + 1,
+        len(pending),
+        topic,
+        partition_id,
+        int(pending[-1].offset) + 1,
     )
     return len(pending)
 
@@ -861,8 +903,16 @@ def run_consumer_loop(
 
     if batch_max_messages > 1:
         try:
-            _run_batched(consumer, conn, parquet_path, dead_letter_path, recorder,
-                         batch_max_messages, batch_max_wait_ms / 1000, poll_timeout_ms)
+            _run_batched(
+                consumer,
+                conn,
+                parquet_path,
+                dead_letter_path,
+                recorder,
+                batch_max_messages,
+                batch_max_wait_ms / 1000,
+                poll_timeout_ms,
+            )
         finally:
             if recorder is not None:
                 recorder.close()
@@ -937,12 +987,20 @@ def _run_batched(
 
         work_started = time.monotonic()
         for tp, buf in buffers.items():
-            while buf and should_flush(len(buf), time.monotonic() - buf[0].received_at,
-                                       max_messages, max_wait_s):
+            while buf and should_flush(
+                len(buf), time.monotonic() - buf[0].received_at, max_messages, max_wait_s
+            ):
                 batch, buf[:] = buf[:max_messages], buf[max_messages:]
-                process_batch(conn, consumer, tp.topic, tp.partition, batch,
-                              parquet_path=parquet_path, dead_letter_path=dead_letter_path,
-                              recorder=recorder)
+                process_batch(
+                    conn,
+                    consumer,
+                    tp.topic,
+                    tp.partition,
+                    batch,
+                    parquet_path=parquet_path,
+                    dead_letter_path=dead_letter_path,
+                    recorder=recorder,
+                )
         warn_if_slow(time.monotonic() - work_started, "Flushing batches")
 
 

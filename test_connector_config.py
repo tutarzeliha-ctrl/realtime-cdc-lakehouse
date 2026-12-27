@@ -33,12 +33,16 @@ def test_heartbeat_query_writes_to_the_captured_table():
     # Debezium confirms a position only after it processes a change on a captured table,
     # so the heartbeat must write to one of them.
     query = _config().get("heartbeat.action.query", "")
-    assert re.search(r"\b(INSERT\s+INTO|UPDATE)\s+" + re.escape(HEARTBEAT_TABLE) + r"\b", query, re.IGNORECASE)
+    assert re.search(
+        r"\b(INSERT\s+INTO|UPDATE)\s+" + re.escape(HEARTBEAT_TABLE) + r"\b", query, re.IGNORECASE
+    )
 
 
 def test_init_sql_creates_the_heartbeat_table():
     init_sql = (ROOT / "init.sql").read_text(encoding="utf-8")
-    assert re.search(r"CREATE TABLE IF NOT EXISTS\s+" + re.escape(HEARTBEAT_TABLE), init_sql, re.IGNORECASE)
+    assert re.search(
+        r"CREATE TABLE IF NOT EXISTS\s+" + re.escape(HEARTBEAT_TABLE), init_sql, re.IGNORECASE
+    )
 
 
 def test_consumer_still_reads_only_the_orders_topic():

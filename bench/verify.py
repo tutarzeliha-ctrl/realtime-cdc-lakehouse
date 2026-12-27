@@ -4,6 +4,7 @@ the run's DuckDB file exactly once, with the same amount and status, and nothing
 Counting messages shows that each one was processed; this shows that what landed in DuckDB
 is what PostgreSQL holds. Used by run_overload.py, and by the crash tests of v2.0.4.
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -14,8 +15,10 @@ from bench.common import BENCH_TABLE, psql
 
 def normalize(rows) -> dict:
     """order_id -> (amount with 3 decimals, status). Values from psql arrive as text."""
-    return {int(order_id): (str(Decimal(str(amount)).quantize(Decimal("0.001"))), str(status))
-            for order_id, amount, status in rows}
+    return {
+        int(order_id): (str(Decimal(str(amount)).quantize(Decimal("0.001"))), str(status))
+        for order_id, amount, status in rows
+    }
 
 
 def compare(source: dict, target: dict) -> dict:
@@ -53,13 +56,15 @@ def duckdb_rows(duckdb_path: str | Path, first_id: int, last_id: int) -> dict:
     try:
         dupes = conn.execute(
             "SELECT order_id FROM orders WHERE order_id BETWEEN ? AND ? "
-            "GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1", [first_id, last_id]
+            "GROUP BY order_id HAVING COUNT(*) > 1 LIMIT 1",
+            [first_id, last_id],
         ).fetchall()
-        if dupes:   # cannot happen with the primary key; checked so the claim is tested
+        if dupes:  # cannot happen with the primary key; checked so the claim is tested
             raise AssertionError(f"duplicate order_id in DuckDB: {dupes[0][0]}")
         rows = conn.execute(
             "SELECT order_id, amount, status FROM orders "
-            "WHERE order_id BETWEEN ? AND ? AND NOT is_deleted", [first_id, last_id]
+            "WHERE order_id BETWEEN ? AND ? AND NOT is_deleted",
+            [first_id, last_id],
         ).fetchall()
     finally:
         conn.close()
