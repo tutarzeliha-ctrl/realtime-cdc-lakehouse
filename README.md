@@ -42,6 +42,7 @@ What this gives:
 - **The local offset** decides whether a message has already been applied. If the process stops after step 1 but before step 3, Kafka redelivers the message and the consumer skips it instead of applying it twice.
 - **On every (re)start**, the Parquet snapshot is rebuilt from DuckDB. This covers the case where step 1 succeeded and step 2 failed: the redelivered message is skipped, and the snapshot catches up at restart.
 - Delivery from Kafka is at-least-once; duplicate application is prevented by the local offset check. DuckDB, Parquet and Kafka are not updated atomically as one unit.
+- **The same order changed more than once in one batch** is applied in offset order, so the last change wins (`test_same_order_in_batch.py`). DuckDB 0.10.0 raised an internal error when one transaction updated the same existing row twice; the test reproduced it, and DuckDB 2.0.1 passes it.
 - **A message error in a batch** rolls the batch back; the same messages are then processed one at a time, so only the bad one is dead-lettered.
 - **On every (re)start**, temporary export files left by a process that died during an export are deleted (each export uses a new, uniquely named file, so a crash would otherwise leave one behind for good).
 - Each of these cases is tested by killing the consumer at that point (`test_recovery.py` offline, `bench/run_crash.py` and `bench/run_kill.py` against the live stack; see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
@@ -146,6 +147,7 @@ such files at start-up. After these tests, batching became the default.
 Every push to `main` and every pull request runs two jobs on GitHub Actions (Ubuntu, Python 3.12):
 
 - **Consumer and check tests:** `pytest` on the consumer and on the orchestration check functions.
+- **Lint and format:** `ruff check` and `ruff format --check`; a formatting-only commit is listed in `.git-blame-ignore-revs`, so `git blame` skips it.
 - **dbt build on sample data:** all models, the snapshot and the data tests on `analytics/sample_data`.
 
 Not covered by CI: the live pipeline (PostgreSQL, Debezium, Kafka) and the Airflow DAGs, which need the Docker Compose stack. The Airflow DAG structure test is skipped because Airflow is not installed in CI. These parts are verified by hand; see [docs/VERIFICATION.md](docs/VERIFICATION.md).
@@ -155,7 +157,7 @@ Not covered by CI: the live pipeline (PostgreSQL, Debezium, Kafka) and the Airfl
 - Windows with PowerShell, Docker Desktop (Docker Compose v2)
 - Python 3.12
 
-Tested dependency versions are pinned in `requirements.txt` (`kafka-python-ng 2.2.3`, `duckdb 0.10.0`, `pyarrow 15.0.0`, `pytest 8.0.0`, and `psutil 6.1.1` for the memory readings of the benchmarks).
+Tested dependency versions are pinned in `requirements.txt` (`kafka-python-ng 2.2.3`, `duckdb 2.0.1`, `pyarrow 15.0.0`, `pytest 8.0.0`, and `psutil 6.1.1` for the memory readings of the benchmarks).
 
 ## Setup
 
@@ -261,11 +263,12 @@ This only works while the topic still holds the full history. Kafka's default re
 
 - **Tested scope:** one machine, one Kafka partition, one consumer instance. Rebalancing with several consumers has not been tested.
 - **Dead letters are not replayed automatically:** a dead-lettered message stays in `cdc_dead_letters` until someone fixes the cause and re-applies the change; there is no replay tool. Until then, the affected order is missing from `orders` (or keeps its earlier state).
-- **Error classification is by exception type:** every `ValueError` is treated as a message error. A system failure that surfaces as `ValueError` would be dead-lettered instead of retried; none was found in DuckDB 0.10, but this is not guaranteed for future library versions.
+- **Error classification is by exception type:** every `ValueError` is treated as a message error. A system failure that surfaces as `ValueError` would be dead-lettered instead of retried; none was found in the tests with DuckDB 0.10.0 or 2.0.1, but this is not guaranteed for future library versions.
 - **No schema migration:** `CREATE TABLE IF NOT EXISTS` does not change an existing table. A schema change requires a rebuild.
 - **Fixed decimal scale:** the scale (`3`) is not read from the Debezium message schema.
-- **Snapshot cost:** the full table is rewritten to Parquet after every message, so export time grows with table size.
+- **Snapshot cost:** the full table is rewritten to Parquet after every batch, so export time grows with table size.
 - **WAL release takes a few minutes:** with the 60-second heartbeat, PostgreSQL released 16 MB of retained WAL 4–6 minutes after Debezium reconnected (docs/VERIFICATION.md, section 13). Tested once, on one database with one slot; a database with heavy write traffic was not tested.
+- **DuckDB upgrade (0.10.0 → 2.0.1):** checked with the offline test suite; opening a state file written by 0.10.0 with 2.0.1 was not checked against the live stack. If it fails, rebuild the local state (see "Rebuilding the local state").
 - **Durability:** `os.replace` swaps the file atomically, but the file is not fsynced; a power loss is not covered.
 - **Timestamps:** `updated_at` stores Debezium's event `ts_ms` (connector processing time, epoch milliseconds as text), not the source commit time.
 - **OneDrive:** the project was run inside a OneDrive-synced folder. Sync locking was not observed but has not been tested deliberately.
