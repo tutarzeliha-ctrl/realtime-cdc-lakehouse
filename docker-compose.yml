@@ -124,6 +124,30 @@ services:
       - ./:/opt/project
       - airflow_data:/opt/airflow
 
+  # Analytics store for the CDC stream (v2.1).
+  # Local development only: the password below is not a secret.
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    ports:
+      - "8123:8123"   # HTTP interface
+      - "9000:9000"   # native client
+    environment:
+      CLICKHOUSE_DB: lakehouse
+      CLICKHOUSE_USER: lakehouse_user
+      CLICKHOUSE_PASSWORD: change_me_local_password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user lakehouse_user --password change_me_local_password --query 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
 volumes:
   zk_data:
   zk_log:
@@ -131,3 +155,4 @@ volumes:
   pg_data:
   connect_data:
   airflow_data:
+  clickhouse_data:
