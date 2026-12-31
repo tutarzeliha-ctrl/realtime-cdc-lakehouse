@@ -1,6 +1,6 @@
 # ClickHouse as the analytics store (v2.1, in progress)
 
-ClickHouse runs next to the existing pipeline in Docker Compose (`clickhouse/clickhouse-server:25.8`, service `clickhouse`). Nothing in the CDC stream writes to it yet; this page records each step and what it showed.
+ClickHouse runs next to the existing pipeline in Docker Compose (`clickhouse/clickhouse-server:25.8`, service `clickhouse`). Since step 3 it reads the CDC topic itself; this page records each step and what it showed.
 
 ## Step 1: service (30 Dec 2026)
 
@@ -43,8 +43,32 @@ A delete is not removed in place either. A Debezium delete (`op = 'd'`) becomes 
 
 Step 4 is the one to remember: after the merge the delete row is still there. It works as a tombstone: if an older message for order 42 arrives later (offset 12, for example during a backfill), the delete at offset 13 still has the larger offset, so the order stays deleted. Without it, the old row would be the latest one and the deleted order would come back. So the delete rows are kept, and every query on this table filters them: plain `SELECT` would count order 42 as live.
 
+## Step 3: the CDC stream into ClickHouse (31 Dec 2026)
+
+ClickHouse reads the topic itself; the Python consumer and DuckDB are not changed. `clickhouse/orders_cdc.sql` creates:
+
+| Object | Role |
+|---|---|
+| `orders_kafka` | Kafka engine table on `dbserver1.public.orders`, consumer group `clickhouse-orders-v1`, its own offsets |
+| `orders_cdc_mv` | materialized view that unpacks each Debezium message: `after` for c/r/u, `before` for d, the precise decimal `amount` decoded from base64 |
+| `orders_cdc` | `ReplacingMergeTree(kafka_offset, is_deleted)`, every change kept, version = Kafka offset |
+| `orders_current` | view with `FINAL`: one live row per order, deletes excluded |
+
+Choice: ClickHouse's own Kafka engine instead of adding a second write to the Python consumer. DuckDB and ClickHouse cannot share one transaction, so a crash between two writes in one program would leave them out of step; with separate consumer groups each store tracks its own offsets. The Kafka engine delivers at least once, so a message can arrive twice; a repeated message has the same offset, so `FINAL` still returns one row (checked offline with chdb: offset 12 sent twice, one row returned).
+
+Live test, 31 Dec 2026: order 901 inserted (150.250, CREATED), updated to PAID, updated to 210.750 SHIPPED, then deleted; order 902 inserted (99.900, CREATED).
+
+| Query | Result |
+|---|---|
+| `orders_cdc` for 901 and 902 | 901: one row, `op = d`, offset 14, `is_deleted = 1`, amount 210.75. 902: one row, `op = c`, offset 15 |
+| `orders_current` for 901 and 902 | 902 only, CREATED, 99.9 |
+
+Different from what was expected: 901 kept one row, not four. The four changes reached ClickHouse close together, and `optimize_on_insert` is on (`system.settings` shows 1), which applies the ReplacingMergeTree rule to rows in the same insert block before they are written. That is consistent with one row, but the block boundaries were not inspected, so it is the likely cause, not a proven one. It does not change the result: the newest version wins either way, and the earlier steps showed that versions arriving in separate inserts are kept until a merge.
+
 ## Not done yet
 
-- Writing the CDC stream into ClickHouse, backfill from the Parquet snapshot, and a reconciliation against DuckDB before any cutover.
+- Backfill: the topic only holds what Kafka still retains, so older orders are missing until they are loaded from the Parquet snapshot.
+- Reconciliation against DuckDB (row counts and values per order) before any cutover.
+- `orders_cdc.sql` is applied by hand; it is not yet part of CI or the Compose start-up.
 - `FINAL` and `argMax` were checked for correctness on two orders, not for speed.
 - Delete rows are never cleaned up here; removing them for good (`OPTIMIZE ... FINAL CLEANUP`) is not tested and would bring back the problem above.
