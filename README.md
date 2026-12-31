@@ -6,6 +6,8 @@ A local Change Data Capture (CDC) pipeline on Windows and Docker Compose.
 Debezium captures `INSERT`, `UPDATE` and `DELETE` changes from a PostgreSQL `orders` table and publishes them to Kafka.
 A Python consumer applies each change to DuckDB in a local transaction, records the applied Kafka offset in the same transaction, and publishes a Parquet snapshot of the table.
 
+Since v2.1 the same topic also feeds ClickHouse, where every change is kept as a versioned row and checked against PostgreSQL (see [ClickHouse (v2.1)](#clickhouse-v21)).
+
 This is a local portfolio project. It has been tested on a single machine with one Kafka partition and one consumer.
 
 ## Architecture
@@ -75,7 +77,7 @@ The scale is fixed at `3`, matching `NUMERIC(12, 3)` in `init.sql`.
 
 ```text
 realtime-cdc-lakehouse/
-├── docker-compose.yml          # Zookeeper, Kafka, PostgreSQL 16, Debezium Connect 2.4, Airflow
+├── docker-compose.yml          # Zookeeper, Kafka, PostgreSQL 16, Debezium Connect 2.4, Airflow, ClickHouse 25.8
 ├── init.sql                    # Source table, REPLICA IDENTITY FULL, one seed row, heartbeat table
 ├── postgres-connector.json     # Debezium PostgreSQL connector configuration (with a 60 s heartbeat)
 ├── lakehouse_consumer.py       # Consumer, decimal decoder, DuckDB state, Parquet export
@@ -87,9 +89,11 @@ realtime-cdc-lakehouse/
 ├── requirements.txt
 ├── analytics/                  # dbt project on top of the Parquet snapshot (see analytics/README.md)
 ├── orchestration/              # Airflow DAGs and health checks (see orchestration/README.md)
+├── clickhouse/                 # ClickHouse tables, demos, backfill and reconciliation SQL (v2.1)
 ├── .env.example                # Optional Slack webhook for alerts
 ├── docs/VERIFICATION.md        # Live verification record
 ├── docs/METRICS.md             # Business definitions for order status and metrics
+├── docs/CLICKHOUSE.md          # ClickHouse steps 1-5: commands and results
 ├── docs/RUNBOOK.md             # What to do when an Airflow check fails (including dead letters)
 └── PROJECT_STATUS.md
 ```
@@ -142,6 +146,15 @@ predicted, and every restart ended with all rows present once. The tests found o
 a crash during the export left the temporary file behind for good; the consumer now removes
 such files at start-up. After these tests, batching became the default.
 
+## ClickHouse (v2.1)
+
+v2.1 adds ClickHouse 25.8 next to DuckDB, fed from the same Kafka topic. Nothing reads from it yet: dbt and Airflow still use DuckDB. Every step, command and result: [docs/CLICKHOUSE.md](docs/CLICKHOUSE.md).
+
+- **Table design:** `orders_cdc` is a `ReplacingMergeTree` with the Kafka offset as the version and an `is_deleted` flag. Each change is inserted as a new row; reads use `FINAL` (view `orders_current`), because ClickHouse merges versions in the background at a time of its own choosing. In two demos a plain `SELECT` returned every version (3 and 5 rows), while `FINAL` and `argMax` returned only the latest state. Delete rows stay after `OPTIMIZE ... FINAL` and keep an older message from bringing a deleted order back.
+- **Ingestion:** a Kafka engine table and a materialized view read the topic with their own consumer group and decode the Debezium envelope, including the base64 decimal amount. A live insert, two updates and a delete of order 901 left it hidden; order 902 stayed with amount 99.9.
+- **Backfill:** orders that Kafka no longer holds are loaded from the Parquet snapshot at version 0, and only if ClickHouse has never seen them, so a Kafka change always wins and a second run adds nothing. Live run: 7 rows added, live orders 1 → 7, a second run left 7.
+- **Reconciliation:** `clickhouse/reconcile.sql` reads PostgreSQL directly (`postgresql()` table function) and joins it to ClickHouse on `order_id`. Live run: 7 orders on both sides, none missing, no differences in status, amount or customer name: PASS. It was first run on data with three planted errors and found all three.
+
 ## Continuous integration
 
 Every push to `main` and every pull request runs two jobs on GitHub Actions (Ubuntu, Python 3.12):
@@ -150,7 +163,7 @@ Every push to `main` and every pull request runs two jobs on GitHub Actions (Ubu
 - **Lint and format:** `ruff check` and `ruff format --check`; a formatting-only commit is listed in `.git-blame-ignore-revs`, so `git blame` skips it.
 - **dbt build on sample data:** all models, the snapshot and the data tests on `analytics/sample_data`.
 
-Not covered by CI: the live pipeline (PostgreSQL, Debezium, Kafka) and the Airflow DAGs, which need the Docker Compose stack. The Airflow DAG structure test is skipped because Airflow is not installed in CI. These parts are verified by hand; see [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Not covered by CI: the live pipeline (PostgreSQL, Debezium, Kafka), the ClickHouse SQL and the Airflow DAGs, which need the Docker Compose stack. The Airflow DAG structure test is skipped because Airflow is not installed in CI. These parts are verified by hand; see [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## Requirements
 
@@ -269,6 +282,7 @@ This only works while the topic still holds the full history. Kafka's default re
 - **Snapshot cost:** the full table is rewritten to Parquet after every batch, so export time grows with table size.
 - **WAL release takes a few minutes:** with the 60-second heartbeat, PostgreSQL released 16 MB of retained WAL 4–6 minutes after Debezium reconnected (docs/VERIFICATION.md, section 13). Tested once, on one database with one slot; a database with heavy write traffic was not tested.
 - **DuckDB upgrade (0.10.0 → 2.0.1):** checked with the offline test suite; opening a state file written by 0.10.0 with 2.0.1 was not checked against the live stack. If it fails, rebuild the local state (see "Rebuilding the local state").
+- **ClickHouse (v2.1):** run on 7 orders, one partition and one machine; the SQL is applied by hand; `created_at` is not reconciled; `FINAL` was checked for correctness, not speed; there is no cutover yet.
 - **Durability:** `os.replace` swaps the file atomically, but the file is not fsynced; a power loss is not covered.
 - **Timestamps:** `updated_at` stores Debezium's event `ts_ms` (connector processing time, epoch milliseconds as text), not the source commit time.
 - **OneDrive:** the project was run inside a OneDrive-synced folder. Sync locking was not observed but has not been tested deliberately.
