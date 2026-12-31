@@ -91,9 +91,32 @@ Run on 31 Dec 2026:
 
 What this run did not test: none of the 7 snapshot orders was already in ClickHouse, so rule 2 skipped nothing live. The case where the snapshot holds an older version of an order that Kafka has since changed or deleted was checked offline with chdb (an order deleted at offset 13 stayed deleted, its snapshot row was not loaded).
 
+## Step 5: reconciliation against PostgreSQL (31 Dec 2026)
+
+`clickhouse/reconcile.sql` compares ClickHouse with the source of truth, PostgreSQL `public.orders`. ClickHouse reads PostgreSQL directly with the `postgresql()` table function over the Compose network, so both sides are read at the same moment and nothing is exported. It joins the two sides on `order_id` (full outer join) and reports every order that is only on one side or has a different `status`, `amount` or `customer_name`.
+
+```powershell
+Get-Content .\clickhouse\reconcile.sql -Raw | docker compose exec -T clickhouse clickhouse-client --user lakehouse_user --password change_me_local_password --multiquery --format PrettyCompact
+```
+
+The script was first run offline (chdb) on data with three planted errors (a different status, an order only in PostgreSQL, an order only in ClickHouse); it found all three and returned `FAIL`.
+
+Run on 31 Dec 2026, with the CDC stream quiet:
+
+| Check | Result |
+|---|---|
+| orders in PostgreSQL | 7 |
+| live orders in ClickHouse | 7 |
+| only in PostgreSQL / only in ClickHouse | 0 / 0 |
+| value differences | 0 |
+| differences listed (check 2) | none (empty result) |
+| verdict | PASS |
+
+Limits of this check: 7 orders is a small sample; `created_at` is not compared; a change still on its way through Kafka would show up as a difference, so the check is only meaningful when the stream is quiet.
+
 ## Not done yet
 
-- Reconciliation against the source (PostgreSQL `public.orders`): live order count and values per order, before any cutover.
-- `orders_cdc.sql` and the backfill are applied by hand; they are not yet part of CI or the Compose start-up.
+- Cutover: nothing reads from ClickHouse yet; dbt and Airflow still use DuckDB.
+- `orders_cdc.sql`, the backfill and the reconciliation are run by hand; they are not part of CI, the Compose start-up or an Airflow schedule.
 - `FINAL` and `argMax` were checked for correctness on two orders, not for speed.
 - Delete rows are never cleaned up here; removing them for good (`OPTIMIZE ... FINAL CLEANUP`) is not tested and would bring back the problem above.
