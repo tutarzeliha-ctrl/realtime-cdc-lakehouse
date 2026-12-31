@@ -1,6 +1,6 @@
 # ClickHouse as the analytics store (v2.1, in progress)
 
-ClickHouse runs next to the existing pipeline in Docker Compose (`clickhouse/clickhouse-server:25.8`, service `clickhouse`). Since step 3 it reads the CDC topic itself; this page records each step and what it showed.
+ClickHouse runs next to the existing pipeline in Docker Compose (`clickhouse/clickhouse-server:25.8`, service `clickhouse`). Since step 3 it reads the CDC topic itself, and since step 4 older orders are backfilled from the Parquet snapshot; this page records each step and what it showed.
 
 ## Step 1: service (30 Dec 2026)
 
@@ -65,10 +65,35 @@ Live test, 31 Dec 2026: order 901 inserted (150.250, CREATED), updated to PAID, 
 
 Different from what was expected: 901 kept one row, not four. The four changes reached ClickHouse close together, and `optimize_on_insert` is on (`system.settings` shows 1), which applies the ReplacingMergeTree rule to rows in the same insert block before they are written. That is consistent with one row, but the block boundaries were not inspected, so it is the likely cause, not a proven one. It does not change the result: the newest version wins either way, and the earlier steps showed that versions arriving in separate inserts are kept until a merge.
 
+## Step 4: backfill from the Parquet snapshot (31 Dec 2026)
+
+The topic only holds what Kafka still retains, so orders whose messages have expired never reached ClickHouse. `clickhouse/backfill_from_snapshot.sql` loads them from `orders_snapshot.parquet`, the snapshot the DuckDB consumer writes (7 rows; columns `order_id`, `customer_name`, `amount`, `status`, `created_at`, `updated_at`, `is_deleted`). Two rules keep Kafka the source of truth:
+
+1. Snapshot rows get version `kafka_offset = 0`, so any version that came from Kafka is newer. A larger version (a big constant, or the snapshot time in milliseconds) would make an old snapshot row beat a delete row from Kafka and bring a deleted order back.
+2. Only orders that ClickHouse has never seen are loaded. Offsets start at 0, so without this rule a snapshot row could tie with the first Kafka message of an order. The same rule makes the backfill safe to run twice.
+
+Deleted orders in the snapshot are loaded as delete rows (`is_deleted = 1`). ClickHouse reads the file from its `user_files` folder:
+
+```powershell
+docker compose cp orders_snapshot.parquet clickhouse:/var/lib/clickhouse/user_files/orders_snapshot.parquet
+Get-Content .\clickhouse\backfill_from_snapshot.sql -Raw | docker compose exec -T clickhouse clickhouse-client --user lakehouse_user --password change_me_local_password --multiquery
+```
+
+Run on 31 Dec 2026:
+
+| Check | Result |
+|---|---|
+| live orders (`orders_current`) before | 1 (order 902, from Kafka) |
+| rows added by the backfill | 7: 6 live, 1 deleted |
+| live orders after | 7: orders 1, 301, 302, 501, 502, 503, 902 |
+| live orders after running the backfill a second time | 7, nothing added |
+| order 901 (deleted through Kafka) | still hidden |
+
+What this run did not test: none of the 7 snapshot orders was already in ClickHouse, so rule 2 skipped nothing live. The case where the snapshot holds an older version of an order that Kafka has since changed or deleted was checked offline with chdb (an order deleted at offset 13 stayed deleted, its snapshot row was not loaded).
+
 ## Not done yet
 
-- Backfill: the topic only holds what Kafka still retains, so older orders are missing until they are loaded from the Parquet snapshot.
-- Reconciliation against DuckDB (row counts and values per order) before any cutover.
-- `orders_cdc.sql` is applied by hand; it is not yet part of CI or the Compose start-up.
+- Reconciliation against the source (PostgreSQL `public.orders`): live order count and values per order, before any cutover.
+- `orders_cdc.sql` and the backfill are applied by hand; they are not yet part of CI or the Compose start-up.
 - `FINAL` and `argMax` were checked for correctness on two orders, not for speed.
 - Delete rows are never cleaned up here; removing them for good (`OPTIMIZE ... FINAL CLEANUP`) is not tested and would bring back the problem above.
